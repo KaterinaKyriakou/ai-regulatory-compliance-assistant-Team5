@@ -34,3 +34,6 @@ def get_settings() -> Settings:
 
 # Global settings instance (import this)
 settings = get_settings()
+
+
+

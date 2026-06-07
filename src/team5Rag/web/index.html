@@ -1,0 +1,540 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AI Regulatory Compliance Assistant — Team 5</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=GT+Walsheim:wght@400;500;700&family=Graphik:wght@300;400;500;600&display=swap" rel="stylesheet">
+<style>
+:root {
+  --purple: #A100FF;
+  --purple-light: #C45FFF;
+  --black: #000000;
+  --white: #FFFFFF;
+  --gray-400: #8C8C8C;
+  --gray-800: #1A1A1A;
+  --teal: #00D4C8;
+  --amber: #FFB800;
+  --font-display: 'GT Walsheim', 'Helvetica Neue', Arial, sans-serif;
+  --font-body: 'Graphik', 'Helvetica Neue', Arial, sans-serif;
+  --radius: 6px;
+  --radius-lg: 16px;
+  --transition: all 0.2s cubic-bezier(0.4,0,0.2,1);
+}
+
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+html { scroll-behavior: smooth; }
+body {
+  font-family: var(--font-body);
+  background: var(--black);
+  color: var(--white);
+  min-height: 100vh;
+  overflow-x: hidden;
+  font-size: 16px;
+  line-height: 1.6;
+}
+
+.bg-mesh {
+  position: fixed; inset: 0; z-index: 0; pointer-events: none;
+  background:
+    radial-gradient(ellipse 80% 60% at 80% 10%, rgba(161,0,255,0.18) 0%, transparent 60%),
+    radial-gradient(ellipse 50% 40% at 10% 80%, rgba(161,0,255,0.10) 0%, transparent 55%),
+    var(--black);
+}
+.bg-grid {
+  position: fixed; inset: 0; z-index: 0; pointer-events: none; opacity: 0.04;
+  background-image:
+    linear-gradient(rgba(255,255,255,.6) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255,255,255,.6) 1px, transparent 1px);
+  background-size: 48px 48px;
+}
+
+.page { position: relative; z-index: 1; display: flex; flex-direction: column; min-height: 100vh; align-items: center; }
+
+/* Nav */
+nav {
+  width: 100%;
+  display: flex; align-items: center; justify-content: center;
+  padding: 22px 48px; border-bottom: 1px solid rgba(255,255,255,0.06);
+  backdrop-filter: blur(12px); background: rgba(0,0,0,0.4);
+  position: sticky; top: 0; z-index: 100;
+  animation: slideDown 0.5s ease both;
+  text-align: center;
+}
+.nav-inner { display: flex; flex-direction: column; align-items: center; gap: 10px; }
+.nav-title {
+  font-family: var(--font-display); font-weight: 700; font-size: 20px;
+  color: var(--white); letter-spacing: -0.3px;
+}
+.nav-title span { color: var(--purple-light); }
+.nav-regulation-pills { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; }
+.reg-pill {
+  font-size: 11px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase;
+  padding: 4px 10px; border-radius: 3px; background: rgba(255,255,255,0.05);
+  border: 1px solid rgba(255,255,255,0.1); color: var(--gray-400);
+  transition: var(--transition);
+}
+.reg-pill:hover { color: var(--white); border-color: rgba(161,0,255,0.5); }
+.reg-pill.active { color: var(--purple-light); border-color: rgba(161,0,255,0.5); background: rgba(161,0,255,0.12); }
+
+/* Hero */
+.hero {
+  padding: 80px 24px 40px;
+  animation: fadeUp 0.7s ease 0.1s both;
+  text-align: center;
+  max-width: 860px;
+  width: 100%;
+}
+.hero-eyebrow {
+  font-size: 12px; font-weight: 600; letter-spacing: 0.14em; text-transform: uppercase;
+  color: var(--purple-light); margin-bottom: 18px;
+  display: flex; align-items: center; justify-content: center; gap: 10px;
+}
+.hero-eyebrow::before,
+.hero-eyebrow::after { content: ''; width: 32px; height: 1px; background: var(--purple-light); display: block; }
+.hero h1 {
+  font-family: var(--font-display); font-size: clamp(38px, 5vw, 64px); font-weight: 700;
+  line-height: 1.06; letter-spacing: -2px;
+}
+.hero h1 em { font-style: normal; color: var(--purple-light); }
+.hero-sub {
+  margin-top: 20px; color: var(--gray-400); font-size: 17px; line-height: 1.7;
+  max-width: 600px; margin-left: auto; margin-right: auto;
+}
+
+/* Main */
+.main-wrap {
+  padding: 40px 24px 64px;
+  width: 100%; max-width: 860px;
+  animation: fadeUp 0.7s ease 0.25s both;
+  display: flex; flex-direction: column; gap: 20px;
+}
+
+/* Search */
+.search-wrapper {
+  background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.1);
+  border-radius: var(--radius-lg); overflow: hidden; transition: var(--transition);
+}
+.search-wrapper:focus-within {
+  border-color: var(--purple); box-shadow: 0 0 0 4px rgba(161,0,255,0.15);
+}
+.search-top { display: flex; align-items: stretch; }
+.search-icon { display: flex; align-items: center; padding: 0 20px; color: var(--gray-400); }
+.search-input {
+  flex: 1; background: transparent; border: none; outline: none;
+  color: var(--white); font-family: var(--font-body); font-size: 18px;
+  padding: 22px 0; caret-color: var(--purple-light);
+}
+.search-input::placeholder { color: rgba(255,255,255,0.22); }
+.search-btn {
+  margin: 10px; padding: 12px 28px; border: none; border-radius: 8px; cursor: pointer;
+  background: var(--purple); color: var(--white);
+  font-family: var(--font-display); font-size: 15px; font-weight: 600;
+  transition: var(--transition); white-space: nowrap; display: flex; align-items: center; gap: 8px;
+}
+.search-btn:hover:not(:disabled) { background: var(--purple-light); transform: translateY(-1px); }
+.search-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+.search-bottom {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 10px 20px 14px; border-top: 1px solid rgba(255,255,255,0.04);
+}
+.search-hint { font-size: 12px; color: rgba(255,255,255,0.2); }
+.search-shortcuts { display: flex; gap: 6px; }
+.kbd {
+  font-size: 11px; padding: 2px 7px; border-radius: 3px;
+  background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.1);
+  color: rgba(255,255,255,0.3); font-family: monospace;
+}
+
+/* Suggested */
+.suggested-label { font-size: 11px; text-transform: uppercase; letter-spacing: 0.1em; color: var(--gray-400); margin-bottom: 10px; }
+.suggested-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+.suggested-card {
+  padding: 16px 18px; border-radius: var(--radius);
+  background: rgba(255,255,255,0.02); border: 1px solid rgba(255,255,255,0.07);
+  cursor: pointer; transition: var(--transition); display: flex; flex-direction: column; gap: 6px;
+}
+.suggested-card:hover { background: rgba(161,0,255,0.08); border-color: rgba(161,0,255,0.3); transform: translateY(-2px); }
+.suggested-card-reg { font-size: 10px; text-transform: uppercase; letter-spacing: 0.1em; font-weight: 700; }
+.suggested-card-q { font-size: 13px; color: rgba(255,255,255,0.7); line-height: 1.45; }
+
+/* Answer */
+.answer-area {
+  border-radius: var(--radius-lg); overflow: hidden;
+  border: 1px solid rgba(255,255,255,0.07);
+  background: rgba(255,255,255,0.02);
+}
+.answer-header {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 16px 24px; border-bottom: 1px solid rgba(255,255,255,0.06);
+  background: rgba(255,255,255,0.02);
+}
+.answer-header-left { display: flex; align-items: center; gap: 10px; }
+.answer-label { font-size: 11px; text-transform: uppercase; letter-spacing: 0.1em; color: var(--gray-400); }
+.answer-status-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--gray-400); transition: var(--transition); }
+.answer-status-dot.thinking { background: var(--amber); animation: pulse 1s ease-in-out infinite; }
+.answer-status-dot.ready { background: var(--teal); }
+.backend-tag {
+  font-size: 11px; padding: 3px 10px; border-radius: 3px;
+  background: rgba(0,212,200,0.1); border: 1px solid rgba(0,212,200,0.25); color: var(--teal);
+}
+.answer-actions { display: flex; gap: 6px; }
+.icon-btn {
+  width: 32px; height: 32px; border: none; border-radius: var(--radius); cursor: pointer;
+  background: rgba(255,255,255,0.05); color: var(--gray-400);
+  display: flex; align-items: center; justify-content: center;
+  transition: var(--transition); font-size: 15px;
+}
+.icon-btn:hover { background: rgba(255,255,255,0.1); color: var(--white); }
+.answer-body { padding: 32px; min-height: 180px; }
+.answer-placeholder {
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  height: 180px; gap: 14px; opacity: 0.3;
+}
+.answer-placeholder svg { width: 38px; height: 38px; }
+.answer-placeholder p { font-size: 14px; text-align: center; }
+.answer-text { font-size: 16px; line-height: 1.85; color: rgba(255,255,255,0.85); white-space: pre-wrap; }
+
+/* Thinking */
+.thinking-row { display: flex; align-items: center; gap: 14px; padding: 8px 0; }
+.thinking-dots { display: flex; gap: 6px; }
+.thinking-dots span {
+  width: 8px; height: 8px; border-radius: 50%; background: var(--purple-light);
+  animation: bounce 1.2s ease-in-out infinite;
+}
+.thinking-dots span:nth-child(2) { animation-delay: 0.2s; }
+.thinking-dots span:nth-child(3) { animation-delay: 0.4s; }
+.thinking-steps { display: flex; flex-direction: column; gap: 8px; margin-top: 18px; }
+.thinking-step {
+  display: flex; align-items: center; gap: 12px;
+  font-size: 13px; color: rgba(255,255,255,0.4); opacity: 0;
+  animation: fadeIn 0.4s ease both;
+}
+.step-icon { font-size: 16px; }
+
+/* Citations */
+.citations-section { padding: 0 24px 24px; }
+.citations-label { font-size: 11px; text-transform: uppercase; letter-spacing: 0.1em; color: var(--gray-400); margin-bottom: 12px; }
+.cite-card {
+  padding: 14px 16px; border-radius: var(--radius); margin-bottom: 10px; display: flex; gap: 14px;
+  background: rgba(255,255,255,0.02); border: 1px solid rgba(255,255,255,0.07);
+  transition: var(--transition);
+}
+.cite-card:hover { background: rgba(161,0,255,0.06); border-color: rgba(161,0,255,0.2); }
+.cite-num {
+  flex-shrink: 0; width: 24px; height: 24px; border-radius: 4px;
+  background: var(--purple); color: var(--white);
+  display: flex; align-items: center; justify-content: center;
+  font-size: 11px; font-weight: 700;
+}
+.cite-content { flex: 1; }
+.cite-title { font-size: 13px; font-weight: 600; color: var(--white); margin-bottom: 2px; }
+.cite-file { font-size: 11px; color: var(--purple-light); margin-bottom: 5px; text-transform: uppercase; letter-spacing: 0.05em; }
+.cite-snippet { font-size: 12px; color: rgba(255,255,255,0.45); line-height: 1.55; }
+
+/* Footer */
+footer {
+  width: 100%;
+  display: flex; align-items: center; justify-content: center;
+  padding: 18px 48px; border-top: 1px solid rgba(255,255,255,0.06);
+  background: rgba(0,0,0,0.3); backdrop-filter: blur(8px);
+  text-align: center; gap: 24px; flex-wrap: wrap;
+}
+.footer-left { font-size: 12px; color: rgba(255,255,255,0.25); }
+.footer-right { display: flex; gap: 16px; }
+.footer-link { font-size: 12px; color: rgba(255,255,255,0.2); text-decoration: none; transition: var(--transition); }
+.footer-link:hover { color: rgba(255,255,255,0.6); }
+
+/* Toast */
+.toast {
+  position: fixed; bottom: 32px; right: 32px; z-index: 9999;
+  padding: 14px 20px; border-radius: 10px; background: var(--gray-800);
+  border: 1px solid rgba(255,255,255,0.1); color: var(--white); font-size: 14px;
+  transform: translateY(80px); opacity: 0; transition: all 0.3s cubic-bezier(0.4,0,0.2,1);
+  display: flex; align-items: center; gap: 10px;
+}
+.toast.show { transform: translateY(0); opacity: 1; }
+
+/* Animations */
+@keyframes slideDown { from { opacity:0; transform:translateY(-16px); } to { opacity:1; transform:translateY(0); } }
+@keyframes fadeUp   { from { opacity:0; transform:translateY(20px);  } to { opacity:1; transform:translateY(0); } }
+@keyframes fadeIn   { from { opacity:0; } to { opacity:1; } }
+@keyframes bounce   { 0%,80%,100% { transform:scale(0.8); opacity:0.5; } 40% { transform:scale(1.2); opacity:1; } }
+@keyframes pulse    { 0%,100% { opacity:1; } 50% { opacity:0.4; } }
+
+@media (max-width: 720px) {
+  nav { padding: 16px 20px; }
+  .hero { padding: 48px 20px 28px; }
+  .main-wrap { padding: 24px 20px 48px; }
+  .suggested-grid { grid-template-columns: 1fr 1fr; }
+  footer { padding: 16px 20px; flex-direction: column; gap: 8px; }
+}
+@media (max-width: 480px) {
+  .suggested-grid { grid-template-columns: 1fr; }
+}
+</style>
+</head>
+<body>
+
+<div class="bg-mesh"></div>
+<div class="bg-grid"></div>
+
+<div class="page">
+
+  <nav>
+    <div class="nav-inner">
+      <div class="nav-title">AI Regulatory Compliance Assistant &nbsp;<span>· Team 5</span></div>
+      <div class="nav-regulation-pills">
+        <span class="reg-pill active">GDPR</span>
+        <span class="reg-pill active">DORA</span>
+        <span class="reg-pill active">NIS2</span>
+        <span class="reg-pill active">AI Act</span>
+        <span class="reg-pill active">DGA</span>
+      </div>
+    </div>
+  </nav>
+
+  <section class="hero">
+    <div class="hero-eyebrow">EU Financial Services Compliance Intelligence</div>
+    <h1>Navigate EU regulation<br>with <em>AI-powered</em> precision.</h1>
+    <p class="hero-sub">Instant, grounded answers across GDPR, DORA, NIS2, the AI Act, and the Data Governance Act — backed by authoritative source citations.</p>
+  </section>
+
+  <div class="main-wrap">
+
+    <div class="search-wrapper">
+      <div class="search-top">
+        <div class="search-icon">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>
+          </svg>
+        </div>
+        <input id="question" class="search-input" type="text"
+               placeholder="e.g. When must a personal data breach be notified?"
+               autocomplete="off" spellcheck="false" />
+        <button class="search-btn" id="ask-btn" onclick="ask()">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+            <line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/>
+          </svg>
+          Analyse
+        </button>
+      </div>
+      <div class="search-bottom">
+        <div class="search-shortcuts">
+          <span class="kbd">⌘</span><span class="kbd">↵</span>
+        </div>
+      </div>
+    </div>
+
+    <div>
+      <div class="suggested-label">Suggested queries</div>
+      <div class="suggested-grid">
+        <div class="suggested-card" onclick="fillAndAsk('When must a personal data breach be notified under GDPR?')">
+          <div class="suggested-card-reg" style="color:#A100FF;">GDPR · Art. 33</div>
+          <div class="suggested-card-q">Breach notification timelines and obligations</div>
+        </div>
+        <div class="suggested-card" onclick="fillAndAsk('What are the ICT risk management requirements under DORA?')">
+          <div class="suggested-card-reg" style="color:#00D4C8;">DORA · Ch. II</div>
+          <div class="suggested-card-q">ICT risk management framework requirements</div>
+        </div>
+        <div class="suggested-card" onclick="fillAndAsk('What obligations apply to high-risk AI systems under the AI Act?')">
+          <div class="suggested-card-reg" style="color:#FFB800;">AI Act · Art. 9</div>
+          <div class="suggested-card-q">High-risk AI system obligations & conformity</div>
+        </div>
+        <div class="suggested-card" onclick="fillAndAsk('What are the incident reporting requirements under NIS2?')">
+          <div class="suggested-card-reg" style="color:#C45FFF;">NIS2 · Art. 23</div>
+          <div class="suggested-card-q">Significant incident reporting thresholds</div>
+        </div>
+        <div class="suggested-card" onclick="fillAndAsk('What are the penalties for GDPR non-compliance?')">
+          <div class="suggested-card-reg" style="color:#A100FF;">GDPR · Art. 83</div>
+          <div class="suggested-card-q">Maximum fines & administrative penalties</div>
+        </div>
+        <div class="suggested-card" onclick="fillAndAsk('How does the Data Governance Act define data intermediaries?')">
+          <div class="suggested-card-reg" style="color:#00D4C8;">DGA · Art. 10</div>
+          <div class="suggested-card-q">Data intermediary services & conditions</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="answer-area">
+      <div class="answer-header">
+        <div class="answer-header-left">
+          <div class="answer-status-dot" id="status-dot"></div>
+          <div class="answer-label" id="answer-label">Ready</div>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px;">
+          <span class="backend-tag" id="backend-tag" style="display:none;"></span>
+          <div class="answer-actions">
+            <button class="icon-btn" title="Copy answer" onclick="copyAnswer()">⎘</button>
+            <button class="icon-btn" title="Clear" onclick="clearAnswer()">✕</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="answer-body">
+        <div class="answer-placeholder" id="placeholder">
+          <svg viewBox="0 0 36 36" fill="none" stroke="currentColor" stroke-width="1.5">
+            <rect x="6" y="4" width="24" height="28" rx="2"/>
+            <line x1="10" y1="12" x2="26" y2="12"/>
+            <line x1="10" y1="17" x2="26" y2="17"/>
+            <line x1="10" y1="22" x2="20" y2="22"/>
+          </svg>
+          <p>Submit a query to receive a grounded,<br>cited regulatory analysis.</p>
+        </div>
+        <div id="thinking-ui" style="display:none;">
+          <div class="thinking-row">
+            <div class="thinking-dots"><span></span><span></span><span></span></div>
+            <span style="font-size:13px;color:rgba(255,255,255,0.4);">Analysing regulatory corpus…</span>
+          </div>
+          <div class="thinking-steps" id="thinking-steps"></div>
+        </div>
+        <div class="answer-text" id="answer-text" style="display:none;"></div>
+      </div>
+
+      <div id="citations-area" style="display:none;" class="citations-section">
+        <div class="citations-label">Source Citations</div>
+        <div id="citations-list"></div>
+      </div>
+    </div>
+
+  </div>
+
+  <footer>
+    <div class="footer-left">AI Regulatory Compliance Assistant · Team 5 · Training Prototype · For internal use only</div>
+    <div class="footer-right">
+      <a class="footer-link" href="#">Privacy</a>
+      <a class="footer-link" href="#">Disclaimer</a>
+    </div>
+  </footer>
+
+</div>
+
+<div class="toast" id="toast">
+  <span id="toast-icon">✓</span>
+  <span id="toast-msg">Copied to clipboard</span>
+</div>
+
+<script>
+const API_BASE = window.location.origin || "http://localhost:8000";
+
+function showToast(msg, icon = '✓') {
+  const t = document.getElementById('toast');
+  document.getElementById('toast-msg').textContent = msg;
+  document.getElementById('toast-icon').textContent = icon;
+  t.classList.add('show');
+  setTimeout(() => t.classList.remove('show'), 2800);
+}
+
+function copyAnswer() {
+  const text = document.getElementById('answer-text').textContent;
+  if (!text) { showToast('Nothing to copy yet.', '⚠'); return; }
+  navigator.clipboard.writeText(text).then(() => showToast('Answer copied to clipboard'));
+}
+
+function clearAnswer() {
+  document.getElementById('placeholder').style.display = 'flex';
+  document.getElementById('thinking-ui').style.display = 'none';
+  document.getElementById('answer-text').style.display = 'none';
+  document.getElementById('answer-text').textContent = '';
+  document.getElementById('citations-area').style.display = 'none';
+  document.getElementById('citations-list').innerHTML = '';
+  document.getElementById('status-dot').className = 'answer-status-dot';
+  document.getElementById('answer-label').textContent = 'Ready';
+  document.getElementById('backend-tag').style.display = 'none';
+}
+
+const THINKING_STEPS = [
+  { icon: '🔍', text: 'Parsing regulatory corpus…' },
+  { icon: '📑', text: 'Retrieving relevant articles…' },
+  { icon: '⚖️', text: 'Cross-referencing obligations…' },
+  { icon: '✍️', text: 'Synthesising grounded answer…' },
+];
+
+function showThinking() {
+  document.getElementById('placeholder').style.display = 'none';
+  document.getElementById('answer-text').style.display = 'none';
+  document.getElementById('citations-area').style.display = 'none';
+  document.getElementById('citations-list').innerHTML = '';
+  const ui = document.getElementById('thinking-ui');
+  ui.style.display = 'block';
+  const steps = document.getElementById('thinking-steps');
+  steps.innerHTML = '';
+  THINKING_STEPS.forEach((s, i) => {
+    const el = document.createElement('div');
+    el.className = 'thinking-step';
+    el.style.animationDelay = (i * 0.5) + 's';
+    el.innerHTML = `<span class="step-icon">${s.icon}</span><span>${s.text}</span>`;
+    steps.appendChild(el);
+  });
+  document.getElementById('status-dot').className = 'answer-status-dot thinking';
+  document.getElementById('answer-label').textContent = 'Analysing…';
+}
+
+function showAnswer(text, backend, citations) {
+  document.getElementById('thinking-ui').style.display = 'none';
+  const at = document.getElementById('answer-text');
+  at.style.display = 'block';
+  at.textContent = text;
+  document.getElementById('status-dot').className = 'answer-status-dot ready';
+  document.getElementById('answer-label').textContent = 'Complete';
+  const bt = document.getElementById('backend-tag');
+  bt.textContent = backend || 'API';
+  bt.style.display = 'inline-flex';
+  if (citations && citations.length) {
+    const list = document.getElementById('citations-list');
+    list.innerHTML = '';
+    citations.forEach((c, idx) => {
+      const div = document.createElement('div');
+      div.className = 'cite-card';
+      div.innerHTML = `<div class="cite-num">${idx + 1}</div>
+        <div class="cite-content">
+          <div class="cite-title">${c.title || 'Source ' + (idx+1)}</div>
+          <div class="cite-file">${c.source_file || ''}</div>
+          <div class="cite-snippet">${c.snippet || ''}</div>
+        </div>`;
+      list.appendChild(div);
+    });
+    document.getElementById('citations-area').style.display = 'block';
+  }
+}
+
+async function ask() {
+  const question = document.getElementById('question').value.trim();
+  if (!question) { showToast('Please enter a question.', '⚠'); return; }
+  const btn = document.getElementById('ask-btn');
+  btn.disabled = true;
+  showThinking();
+  try {
+    const url = `${API_BASE}/ask?question=${encodeURIComponent(question)}`;
+    const res = await fetch(url);
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const data = await res.json();
+    showAnswer(data.answer, data.backend, data.citations);
+  } catch (err) {
+    document.getElementById('thinking-ui').style.display = 'none';
+    document.getElementById('placeholder').style.display = 'none';
+    const at = document.getElementById('answer-text');
+    at.style.display = 'block';
+    at.textContent = '⚠ Request failed: ' + err.message +
+      '\n\nEnsure the API is running:\n  uv run uvicorn compliance_assistant.api:app --reload';
+    document.getElementById('status-dot').className = 'answer-status-dot';
+    document.getElementById('answer-label').textContent = 'Error';
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+function fillAndAsk(q) {
+  document.getElementById('question').value = q;
+  ask();
+}
+
+document.addEventListener('keydown', e => {
+  if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') ask();
+  if (e.key === 'Escape') clearAnswer();
+});
+</script>
+</body>
+</html>
