@@ -5,7 +5,19 @@ This module provides functionality to chunk text extracted from parsed documents
 from hashlib import sha256
 from langchain_experimental.text_splitter import SemanticChunker
 from langchain_openai import AzureOpenAIEmbeddings
+from src.team5Rag.core.config import settings
 
+
+def get_embedding_model():
+    """
+    Return configured LangChain Azure OpenAI Embeddings
+    """
+    return AzureOpenAIEmbeddings(
+        azure_deployment=settings.AZURE_OPENAI_EMBEDDING_DEPLOYMENT,
+        openai_api_version=settings.AZURE_OPENAI_API_VERSION,
+        azure_endpoint=settings.AZURE_OPENAI_ENDPOINT,
+        openai_api_key=settings.AZURE_OPENAI_API_KEY,
+    )
 
 # helper function to chunk text semantically
 def chunk_text(text: str) -> list[str]:
@@ -13,10 +25,7 @@ def chunk_text(text: str) -> list[str]:
     Semantic chunking 
     """
 
-    # Configure the embedding model that will be used to measure
-    embeddings = AzureOpenAIEmbeddings(
-        azure_deployment="text-embedding-3-large",
-    )
+    embeddings = get_embedding_model()
 
     # # "percentile" + 95 means: only cut where the semantic shift is
     # in the top 5% most dramatic — producing fewer, larger, coherent chunks.
@@ -31,28 +40,33 @@ def chunk_text(text: str) -> list[str]:
 
 
 def create_chunks(pages: list[dict]) -> list[dict[str, str | int]]:
+    """
+    Create chunks with metadata
+    """
     chunk_rows = []
 
     for page in pages:
-        page_number = page["page_number"]
-        source_file = page["source_file"]
-        text = page["text"]
+        page_number = page.get("page_number")
+        source_file = page.get("source_file")
+        text = page.get("text")
+
+        # Skip empty pages
+        if not text:   
+            continue
 
         chunks = chunk_text(text)
 
         for chunk_index, chunk in enumerate(chunks):
             chunk_id = sha256(
-                f"{source_file}|{page_number}|{chunk_index}|{chunk}".encode("utf-8")
+                f"{source_file}|{page_number}|{chunk_index}|{chunk[:100]}".encode("utf-8")
             ).hexdigest()
 
-            chunk_rows.append(
-                {
-                    "chunk_id": chunk_id,
-                    "source_file": source_file,
-                    "page_number": page_number,
-                    "chunk_index": chunk_index,
-                    "content": chunk,
-                }
-            )
+            chunk_rows.append({
+                "chunk_id": chunk_id,
+                "source_file": source_file,
+                "page_number": page_number,
+                "chunk_index": chunk_index,
+                "content": chunk,
+            })
 
     return chunk_rows

@@ -6,6 +6,7 @@ Databricks Foundation Model API.
 """
 
 from openai import AzureOpenAI
+from src.team5Rag.core.config import settings
 
 
 class AzureEmbeddingModel:
@@ -17,11 +18,14 @@ class AzureEmbeddingModel:
     - Databricks Foundation Model API
     """
 
-    def __init__(self, model_name: str = "text-embedding-3-large"):
+    def __init__(self):
         # Create the Azure OpenAI client.
-        # It reads AZURE_OPENAI_API_KEY and AZURE_OPENAI_ENDPOINT automatically from environment variables.
-        self.client = AzureOpenAI()
-        self.model_name = model_name
+        self.client = AzureOpenAI(
+            api_key=settings.AZURE_OPENAI_API_KEY,
+            azure_endpoint=settings.AZURE_OPENAI_ENDPOINT,
+            api_version=settings.AZURE_OPENAI_API_VERSION
+        )
+        self.model_name = settings.AZURE_OPENAI_EMBEDDING_DEPLOYMENT
 
     def embed_documents(self, texts: list[str]) -> list[list[float]]:
         # Send all texts in one API call.

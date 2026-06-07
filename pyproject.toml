@@ -11,6 +11,9 @@ dependencies = [
     # LIMITATION: for pipelines, dependencies are cached during development;
     # add dependencies to the 'environment' section of your pipeline.yml file instead
     "langchain-openai>=1.2.2",
+    "openai>=2.41.0",
+    "pydantic-settings>=2.14.1",
+    "python-dotenv>=1.2.2",
 ]
 
 [dependency-groups]
