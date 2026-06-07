@@ -46,13 +46,18 @@ def create_chunks(pages: list[dict]) -> list[dict[str, str | int]]:
     chunk_rows = []
 
     for page in pages:
-        page_number = page.get("page_number")
-        source_file = page.get("source_file")
         text = page.get("text")
 
         # Skip empty pages
         if not text:   
             continue
+
+        metadata = page.get("metadata", {})
+        source_meta = metadata.get("source", {})
+        document_meta = metadata.get("document", {})
+        pipeline_meta = metadata.get("pipeline", {})
+        source_file = source_meta.get("source_file")
+        page_number = pipeline_meta.get("page_number")
 
         chunks = chunk_text(text)
 
@@ -63,10 +68,16 @@ def create_chunks(pages: list[dict]) -> list[dict[str, str | int]]:
 
             chunk_rows.append({
                 "chunk_id": chunk_id,
-                "source_file": source_file,
-                "page_number": page_number,
-                "chunk_index": chunk_index,
                 "content": chunk,
+                "chunk_index": chunk_index,
+                "source_file": source_file,
+                "regulation_title": document_meta.get("title"),
+                "issuing_authority": document_meta.get("issuing_authority"),
+                "publication_date": document_meta.get("publication_date"),
+                "page_number": page_number,
+                "pdf_format": pipeline_meta.get("pdf_format"),
+                "creation_date": pipeline_meta.get("creation_date"),
+                "modified_date": pipeline_meta.get("modified_date"),
             })
 
     return chunk_rows
