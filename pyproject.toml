@@ -4,11 +4,16 @@ version = "0.0.1"
 authors = [{ name = "ldimitriou97@gmail.com" }]
 requires-python = ">=3.10,<3.13"
 dependencies = [
+    "langchain-experimental>=0.4.2",
     # Any dependencies for jobs and pipelines in this project can be added here
     # See also https://docs.databricks.com/dev-tools/bundles/library-dependencies
     #
     # LIMITATION: for pipelines, dependencies are cached during development;
     # add dependencies to the 'environment' section of your pipeline.yml file instead
+    "langchain-openai>=1.2.2",
+    "openai>=2.41.0",
+    "pydantic-settings>=2.14.1",
+    "python-dotenv>=1.2.2",
 ]
 
 [dependency-groups]
