@@ -13,8 +13,8 @@ class Settings(BaseSettings):
 
     AZURE_OPENAI_API_KEY: str
     AZURE_OPENAI_ENDPOINT: str
-    AZURE_OPENAI_API_VERSION: str = "2025-01-01-preview"
-    AZURE_OPENAI_EMBEDDING_DEPLOYMENT: str = "text-embedding-3-large"
+    AZURE_OPENAI_API_VERSION: str = "2024-12-01-preview"
+    AZURE_OPENAI_EMBEDDING_DEPLOYMENT: str = "gpt-4.1"
 
     # For vector stores later
     #EMBEDDING_DIMENSIONS: int = 3072
