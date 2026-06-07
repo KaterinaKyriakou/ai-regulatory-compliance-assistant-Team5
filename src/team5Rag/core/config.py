@@ -36,4 +36,21 @@ def get_settings() -> Settings:
 settings = get_settings()
 
 
+"""
+API Config
+
+"""
+
+import os
+from pathlib import Path
+from dotenv import load_dotenv
+
+
+# --- Folders -----------------------------------------------------------------
+# BASE_DIR is the project root (the folder this file lives in).
+BASE_DIR = Path(__file__).resolve().parent
+
+
+
+WEB_DIR = BASE_DIR / "web" # FrontEnd Interface
 
