@@ -7,20 +7,24 @@ using a language model.
 """
 
 from src.team5Rag.processing.chunking import create_chunks
+from src.team5Rag.ingestion.readers import DocumentLoader
+from pathlib import Path
 
 
 class RAGPipeline:
-    def __init__(self, embedding_model, vector_store, llm, top_k: int):
+    def __init__(self, embedding_model, vector_store, llm, top_k: int, loader: DocumentLoader | None = None, ):
         self.embedding_model = embedding_model
         self.vector_store = vector_store
         self.llm = llm
         self.top_k = top_k
-        
+        self.loader = loader or DocumentLoader()
 
-    def ingest(self, pages: list[dict]):
+    def ingest(self, source_path: Path = Path("docs")):
         """
         Full ingestion pipeline: chunk → embed → store
         """
+        print("Reading Documents...")
+        pages = self.loader.load(Path(source_path))
         print("Creating chunks...")
         chunks = create_chunks(pages)
         print(f"Created {len(chunks)} chunks.")
