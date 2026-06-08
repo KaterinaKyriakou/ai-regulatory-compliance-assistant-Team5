@@ -6,7 +6,7 @@ from html.parser import HTMLParser
 from docx import Document
 import json
 import os
-from src.core.domain import parse_pdf_date
+from src.team5Rag.core.domain import parse_pdf_date
 
 """
 Source Metadata
