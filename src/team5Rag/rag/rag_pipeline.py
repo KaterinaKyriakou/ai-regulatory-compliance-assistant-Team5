@@ -12,7 +12,8 @@ from pathlib import Path
 
 
 class RAGPipeline:
-    def __init__(self, embedding_model, vector_store, llm, top_k: int, loader: DocumentLoader | None = None, ):
+    def __init__(self, pdf_path, embedding_model, vector_store, llm, top_k: int, loader: DocumentLoader | None = None, ):
+        self.pdf_path = pdf_path
         self.embedding_model = embedding_model
         self.vector_store = vector_store
         self.llm = llm

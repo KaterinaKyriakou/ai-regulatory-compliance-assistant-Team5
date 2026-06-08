@@ -1,0 +1,1 @@
+from team5Rag.embeddings.embeddings import AzureEmbeddingModel

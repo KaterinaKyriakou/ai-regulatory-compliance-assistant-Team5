@@ -1,23 +1,54 @@
-import argparse
-from databricks.sdk.runtime import spark
-from team5Rag import taxis
+"""
+file: src/mainprogram.py
+
+
+"""
+
+from src.team5Rag.core.config import settings
+
+from team5Rag.embeddings import AzureEmbeddingModel
+from team5Rag.store import VectorStore
+from team5Rag.llm import AzureOpenAIChatLLM
+from team5Rag.rag import RAGPipeline
 
 
 def main():
-    # Process command-line arguments
-    parser = argparse.ArgumentParser(
-        description="Databricks job with catalog and schema parameters",
+    embedding_model = AzureEmbeddingModel()
+
+    vector_store = VectorStore(
+        persist_path=settings.CHROMA_PATH,
+        collection_name=settings.COLLECTION_NAME,
     )
-    parser.add_argument("--catalog", required=True)
-    parser.add_argument("--schema", required=True)
-    args = parser.parse_args()
 
-    # Set the default catalog and schema
-    spark.sql(f"USE CATALOG {args.catalog}")
-    spark.sql(f"USE SCHEMA {args.schema}")
+    llm = AzureOpenAIChatLLM()
 
-    # Example: just find all taxis from a sample catalog
-    taxis.find_all_taxis().show(5)
+    rag = RAGPipeline(
+        pdf_path=settings.PDF_PATH,
+        embedding_model=embedding_model,
+        vector_store=vector_store,
+        llm=llm,
+        top_k=settings.TOP_K,
+    )
+
+    #rag.ingest()
+
+    question = "Summarize the main points of the document."
+
+    result = rag.ask(question)
+
+    print("\nQUESTION:")
+    print(result["question"])
+
+    print("\nANSWER:")
+    print(result["answer"])
+
+    print("\nSOURCES:")
+    for item in result["retrieved_chunks"]:
+        print(
+            f"Page {item['metadata']['page_number']} | "
+            f"Chunk {item['metadata']['chunk_index']} | "
+            f"Distance: {item['distance']}"
+        )
 
 
 if __name__ == "__main__":
