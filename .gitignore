@@ -11,3 +11,4 @@ scratch/**
 .env
 .env.*
 chroma_db/
+NOTES_FOR_KATERINA.md
