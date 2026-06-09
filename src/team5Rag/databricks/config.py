@@ -97,12 +97,13 @@ AZURE_OPENAI_API_VERSION: str = _env("AZURE_OPENAI_API_VERSION", "2024-12-01-pre
 EMBEDDING_DEPLOYMENT: str = _env("TEAM5_EMBEDDING_DEPLOYMENT", "text-embedding-3-small")
 EMBEDDING_DIMENSIONS: int = int(_env("TEAM5_EMBEDDING_DIMENSIONS", "1536"))
 
-# --- Azure AI Search (Gold -> index hook) ------------------------------------
+# --- Azure AI Search (Gold -> index + retrieval) -----------------------------
 AI_SEARCH_ENDPOINT: str = _env("AI_SEARCH_ENDPOINT", "https://accenture2026search.search.windows.net")
-# Admin key is required only when actually pushing to the index; the medallion
-# core never needs it. Read from env (AI_SEARCH_API_KEY, or the .env's AI_API_KEY).
-AI_SEARCH_API_KEY: str = os.getenv("AI_SEARCH_API_KEY") or os.getenv("AI_API_KEY", "")
-AI_SEARCH_INDEX: str = _env("TEAM5_SEARCH_INDEX", "team5-regulatory-index")
+# Admin key — read ONLY from a dedicated var. NB: do not fall back to AI_API_KEY:
+# in this project's .env that is the Groq/LLM-proxy key, not the Search key.
+# Keep the real value in .env (gitignored), never hardcoded in source.
+AI_SEARCH_API_KEY: str = os.getenv("AI_SEARCH_API_KEY", "")
+AI_SEARCH_INDEX: str = _env("TEAM5_SEARCH_INDEX", "team5")
 
 # --- Chunking knobs ----------------------------------------------------------
 # Recursive character splitting parameters for the Silver layer. Regulatory

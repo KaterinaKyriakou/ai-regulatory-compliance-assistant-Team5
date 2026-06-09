@@ -39,6 +39,7 @@ logger = logging.getLogger(__name__)
 def run(
     spark=None,
     *,
+    sources=None,
     distributed: bool = True,
     push_to_index: bool = False,
 ) -> dict:
@@ -46,6 +47,10 @@ def run(
 
     Parameters
     ----------
+    sources:
+        Optional list of :class:`RegulatorySource` to ingest. ``None`` uses the
+        default configured catalog. (The API's /ingest passes a list built from
+        a local directory via ``sources_from_directory``.)
     distributed:
         ``True`` runs Silver/Gold parse+embed on Spark executors (production);
         ``False`` runs them driver-side (local dry-run / small data).
@@ -58,7 +63,7 @@ def run(
     spark = spark or config.get_spark()
     logger.info("Starting medallion pipeline -> %s.%s", config.CATALOG, config.SCHEMA)
 
-    bronze_count = bronze.ingest_bronze(spark)
+    bronze_count = bronze.ingest_bronze(spark, sources=sources)
     silver_count = silver.transform_silver(spark, distributed=distributed)
     gold_count = gold.build_gold(spark, distributed=distributed)
 

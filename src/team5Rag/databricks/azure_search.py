@@ -83,7 +83,6 @@ def build_index_definition():
     az = _require_azure_search()
     String = az["SearchFieldDataType"].String
     Single = az["SearchFieldDataType"].Single
-    Int32 = az["SearchFieldDataType"].Int32
     Collection = az["SearchFieldDataType"].Collection
 
     vector_search = az["VectorSearch"](
@@ -102,36 +101,38 @@ def build_index_definition():
             vector_search_profile_name="vector-profile",
         ),
         # --- regulatory metadata (filterable / facetable for hybrid search) ---
+        # `source` is the citation link (the regulation's source URL).
+        az["SimpleField"](name="source", type=String, filterable=True),
         az["SearchableField"](name="regulation_title", type=String, filterable=True),
-        az["SimpleField"](name="document_id", type=String, filterable=True, facetable=True),
         az["SimpleField"](name="issuing_authority", type=String, filterable=True, facetable=True),
-        az["SimpleField"](name="regulation_category", type=String, filterable=True, facetable=True),
-        az["SimpleField"](name="compliance_domain", type=String, filterable=True, facetable=True),
         az["SimpleField"](name="publication_date", type=String, filterable=True, sortable=True),
-        az["SimpleField"](name="document_version", type=String, filterable=True),
-        az["SimpleField"](name="source_url", type=String, filterable=True),
-        az["SimpleField"](name="source_file", type=String, filterable=True),
-        az["SimpleField"](name="celex_id", type=String, filterable=True),
-        az["SimpleField"](name="language", type=String, filterable=True, facetable=True),
+        az["SimpleField"](name="compliance_domain", type=String, filterable=True, facetable=True),
+        # `section_reference` (e.g. "Article 33") powers the article-level citation.
         az["SimpleField"](name="section_reference", type=String, filterable=True),
-        az["SearchField"](
-            name="article_references",
-            type=Collection(String),
-            filterable=True,
-            facetable=True,
-        ),
-        az["SimpleField"](name="page_number", type=Int32, filterable=True, sortable=True),
-        az["SimpleField"](name="char_count", type=Int32, sortable=True),
     ]
 
     return az["SearchIndex"](name=config.AI_SEARCH_INDEX, fields=fields, vector_search=vector_search)
 
 
+# Index field names selected on retrieval — kept here so search.py stays in sync
+# with the index definition above.
+INDEX_SELECT_FIELDS: tuple[str, ...] = (
+    "chunk_id",
+    "chunk_text",
+    "source",
+    "regulation_title",
+    "issuing_authority",
+    "publication_date",
+    "compliance_domain",
+    "section_reference",
+)
+
+
 def create_index() -> None:
-    """Create (or update) the team5-regulatory-index in Azure AI Search."""
+    """Create (or update) the team5 index in Azure AI Search."""
     az = _require_azure_search()
     if not config.AI_SEARCH_API_KEY:
-        raise RuntimeError("AI_SEARCH_API_KEY (or AI_API_KEY) is not set — cannot create the index.")
+        raise RuntimeError("AI_SEARCH_API_KEY is not set in the environment/.env — cannot create the index.")
 
     index_client = az["SearchIndexClient"](
         endpoint=config.AI_SEARCH_ENDPOINT,
@@ -142,26 +143,17 @@ def create_index() -> None:
 
 
 def _gold_row_to_document(row: dict) -> dict:
-    """Map one Gold row to an Azure AI Search document (content -> chunk_text)."""
+    """Map one Gold row to a team5 index document (content->chunk_text, source_url->source)."""
     return {
         "chunk_id": row["chunk_id"],
         "chunk_text": row.get("content"),
         "embedding": [float(x) for x in (row.get("embedding") or [])],
+        "source": row.get("source_url"),
         "regulation_title": row.get("regulation_title"),
-        "document_id": row.get("document_id"),
         "issuing_authority": row.get("issuing_authority"),
-        "regulation_category": row.get("regulation_category"),
-        "compliance_domain": row.get("compliance_domain"),
         "publication_date": row.get("publication_date"),
-        "document_version": row.get("document_version"),
-        "source_url": row.get("source_url"),
-        "source_file": row.get("source_file"),
-        "celex_id": row.get("celex_id"),
-        "language": row.get("language"),
+        "compliance_domain": row.get("compliance_domain"),
         "section_reference": row.get("section_reference"),
-        "article_references": list(row.get("article_references") or []),
-        "page_number": row.get("page_number"),
-        "char_count": row.get("char_count"),
     }
 
 

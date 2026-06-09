@@ -233,6 +233,20 @@ nav {
 .cite-title { font-size: 13px; font-weight: 600; color: var(--white); margin-bottom: 2px; }
 .cite-file { font-size: 11px; color: var(--purple-light); margin-bottom: 5px; text-transform: uppercase; letter-spacing: 0.05em; }
 .cite-snippet { font-size: 12px; color: rgba(255,255,255,0.45); line-height: 1.55; }
+.cite-link { font-size: 12px; color: var(--purple-light); text-decoration: none; transition: var(--transition); }
+.cite-link:hover { color: var(--white); text-decoration: underline; }
+
+/* Health indicator */
+.health-row { display: flex; align-items: center; gap: 8px; margin-top: 2px; }
+.health-dot {
+  width: 8px; height: 8px; border-radius: 50%; background: var(--gray-400);
+  flex-shrink: 0; transition: var(--transition);
+}
+.health-dot.ok { background: var(--teal); box-shadow: 0 0 8px rgba(0,212,200,0.6); }
+.health-dot.degraded { background: var(--amber); box-shadow: 0 0 8px rgba(255,184,0,0.5); }
+.health-dot.down { background: #FF4D4D; box-shadow: 0 0 8px rgba(255,77,77,0.5); }
+.health-dot.checking { background: var(--gray-400); animation: pulse 1s ease-in-out infinite; }
+.health-text { font-size: 11px; color: var(--gray-400); letter-spacing: 0.02em; }
 
 /* Footer */
 footer {
@@ -292,6 +306,10 @@ footer {
         <span class="reg-pill active">NIS2</span>
         <span class="reg-pill active">AI Act</span>
         <span class="reg-pill active">DGA</span>
+      </div>
+      <div class="health-row" title="System status">
+        <span class="health-dot checking" id="health-dot"></span>
+        <span class="health-text" id="health-text">Checking services…</span>
       </div>
     </div>
   </nav>
@@ -472,6 +490,22 @@ function showThinking() {
   document.getElementById('answer-label').textContent = 'Analysing…';
 }
 
+function escapeHtml(s) {
+  return (s == null ? '' : String(s)).replace(/[&<>"']/g, c =>
+    ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[c]));
+}
+
+// Only allow http(s) citation links. Citation URLs come from the indexed corpus
+// (untrusted), and encodeURI() does NOT block `javascript:`/`data:` schemes — so
+// validate the scheme via the URL parser before rendering an href.
+function safeHttpUrl(raw) {
+  if (!raw) return '';
+  try {
+    const u = new URL(raw, window.location.origin);
+    return (u.protocol === 'http:' || u.protocol === 'https:') ? u.href : '';
+  } catch (_) { return ''; }
+}
+
 function showAnswer(text, backend, citations) {
   document.getElementById('thinking-ui').style.display = 'none';
   const at = document.getElementById('answer-text');
@@ -482,22 +516,45 @@ function showAnswer(text, backend, citations) {
   const bt = document.getElementById('backend-tag');
   bt.textContent = backend || 'API';
   bt.style.display = 'inline-flex';
+
+  const area = document.getElementById('citations-area');
+  const list = document.getElementById('citations-list');
+  list.innerHTML = '';
+  // Citations come from /query as {regulation_title, article, source_url, issuing_authority, publication_date}.
   if (citations && citations.length) {
-    const list = document.getElementById('citations-list');
-    list.innerHTML = '';
     citations.forEach((c, idx) => {
+      const title = c.regulation_title || c.title || ('Source ' + (idx + 1));
+      const meta = [c.article, c.issuing_authority, c.publication_date].filter(Boolean).join(' · ');
+      const url = safeHttpUrl(c.source_url);
+      const linkOrNote = url
+        ? `<a class="cite-link" href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">View source ↗</a>`
+        : '<span class="cite-snippet">No source link available</span>';
       const div = document.createElement('div');
       div.className = 'cite-card';
       div.innerHTML = `<div class="cite-num">${idx + 1}</div>
         <div class="cite-content">
-          <div class="cite-title">${c.title || 'Source ' + (idx+1)}</div>
-          <div class="cite-file">${c.source_file || ''}</div>
-          <div class="cite-snippet">${c.snippet || ''}</div>
+          <div class="cite-title">${escapeHtml(title)}</div>
+          <div class="cite-file">${escapeHtml(meta)}</div>
+          ${linkOrNote}
         </div>`;
       list.appendChild(div);
     });
-    document.getElementById('citations-area').style.display = 'block';
+    area.style.display = 'block';
+  } else {
+    area.style.display = 'none';
   }
+}
+
+function showError(message) {
+  document.getElementById('thinking-ui').style.display = 'none';
+  document.getElementById('placeholder').style.display = 'none';
+  document.getElementById('citations-area').style.display = 'none';
+  const at = document.getElementById('answer-text');
+  at.style.display = 'block';
+  at.textContent = '⚠  ' + message;
+  document.getElementById('status-dot').className = 'answer-status-dot';
+  document.getElementById('answer-label').textContent = 'Error';
+  document.getElementById('backend-tag').style.display = 'none';
 }
 
 async function ask() {
@@ -507,20 +564,32 @@ async function ask() {
   btn.disabled = true;
   showThinking();
   try {
-    const url = `${API_BASE}/ask?question=${encodeURIComponent(question)}`;
-    const res = await fetch(url);
-    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const res = await fetch(`${API_BASE}/query`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ question, k: 5 }),
+    });
+    if (!res.ok) {
+      // Surface the API's friendly error detail, not a raw JSON blob.
+      let detail = `The service responded with an error (HTTP ${res.status}).`;
+      try {
+        const e = await res.json();
+        if (e && e.detail) detail = typeof e.detail === 'string' ? e.detail : JSON.stringify(e.detail);
+      } catch (_) { /* response had no JSON body */ }
+      throw new Error(detail);
+    }
     const data = await res.json();
-    showAnswer(data.answer, data.backend, data.citations);
+    if (typeof data.answer !== 'string' || !data.answer.trim()) {
+      throw new Error('The service returned a malformed response.');
+    }
+    const citations = Array.isArray(data.citations) ? data.citations : [];
+    showAnswer(data.answer, 'Azure AI Search', citations);
   } catch (err) {
-    document.getElementById('thinking-ui').style.display = 'none';
-    document.getElementById('placeholder').style.display = 'none';
-    const at = document.getElementById('answer-text');
-    at.style.display = 'block';
-    at.textContent = '⚠ Request failed: ' + err.message +
-      '\n\nEnsure the API is running:\n  uv run uvicorn compliance_assistant.api:app --reload';
-    document.getElementById('status-dot').className = 'answer-status-dot';
-    document.getElementById('answer-label').textContent = 'Error';
+    // A TypeError from fetch means the network/server is unreachable.
+    const friendly = (err instanceof TypeError)
+      ? 'Could not reach the API. Make sure the server is running (uv run uvicorn src.team5Rag.api.api:app --reload).'
+      : err.message;
+    showError(friendly);
   } finally {
     btn.disabled = false;
   }
@@ -535,6 +604,34 @@ document.addEventListener('keydown', e => {
   if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') ask();
   if (e.key === 'Escape') clearAnswer();
 });
+
+// --- Health indicator: poll GET /health and reflect system status in the nav ---
+async function checkHealth() {
+  const dot = document.getElementById('health-dot');
+  const txt = document.getElementById('health-text');
+  try {
+    const res = await fetch(`${API_BASE}/health`);
+    const data = await res.json();
+    const search = (data.components && data.components.azure_ai_search) || {};
+    if (data.status === 'ok') {
+      dot.className = 'health-dot ok';
+      txt.textContent = (search.document_count != null)
+        ? `Online · ${search.document_count} chunks indexed`
+        : 'All systems operational';
+    } else {
+      dot.className = 'health-dot degraded';
+      const down = Object.entries(data.components || {})
+        .filter(([, v]) => !v || v.status !== 'ok').map(([k]) => k.replace(/_/g, ' '));
+      txt.textContent = 'Degraded' + (down.length ? ': ' + down.join(', ') : '');
+    }
+  } catch (_) {
+    dot.className = 'health-dot down';
+    txt.textContent = 'API offline';
+  }
+}
+
+checkHealth();
+setInterval(checkHealth, 30000);
 </script>
 </body>
 </html>
