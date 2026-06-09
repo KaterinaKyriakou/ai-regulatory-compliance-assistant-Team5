@@ -20,10 +20,16 @@ class RAGPipeline:
         self.top_k = top_k
         self.loader = loader or DocumentLoader()
 
-    def ingest(self, source_path: Path = Path("docs")):
+    def ingest(self, source_path: Path | None = None):
         """
         Full ingestion pipeline: chunk → embed → store
         """
+        if source_path is None:
+            source_path = self.pdf_path
+            print(f'Path in: {source_path}')
+            
+        print(f'Path out: {source_path}')
+        
         print("Reading Documents...")
         pages = self.loader.load(Path(source_path))
         print("Creating chunks...")
@@ -93,64 +99,3 @@ class RAGPipeline:
             "answer": answer,
             "retrieved_chunks": retrieved,
         }
-
-
-# --- Module-level convenience API --------------------------------------------
-# The API layer imports `answer_question` from here
-# (`from ...rag.rag_pipeline import answer_question`). A single RAGPipeline is
-# built lazily and reused, sharing the same VectorStore as storage.store.
-BACKEND = "azure-openai"
-_pipeline: RAGPipeline | None = None
-
-
-def get_pipeline() -> RAGPipeline:
-    """Return a process-wide RAGPipeline, created on first use."""
-    global _pipeline
-    if _pipeline is None:
-        # Imported lazily so importing this module doesn't build Azure clients.
-        from src.team5Rag.embeddings.embeddings import AzureEmbeddingModel
-        from src.team5Rag.llm.llm import AzureOpenAIChatLLM
-        from src.team5Rag.storage.store import get_vector_store
-
-        _pipeline = RAGPipeline(
-            embedding_model=AzureEmbeddingModel(),
-            vector_store=get_vector_store(),
-            llm=AzureOpenAIChatLLM(),
-            top_k=4,
-        )
-    return _pipeline
-
-
-def answer_question(question: str, top_k: int | None = None) -> dict:
-    """Run the full RAG pipeline for one question and return a grounded answer.
-
-    Retrieves the most relevant chunks, asks the LLM to answer using only that
-    context, and attaches citations for the web UI. Returns
-    {question, answer, retrieved_chunks, backend, citations}.
-    """
-    pipeline = get_pipeline()
-    if top_k:
-        pipeline.top_k = top_k
-
-    result = pipeline.ask(question)  # {question, answer, retrieved_chunks}
-    result["backend"] = BACKEND
-    result["citations"] = _build_citations(result.get("retrieved_chunks", []))
-    return result
-
-
-def _build_citations(chunks: list[dict]) -> list[dict]:
-    """Shape retrieved chunks into the {title, source_file, snippet} the UI shows."""
-    citations = []
-    for chunk in chunks:
-        metadata = chunk.get("metadata", {})
-        snippet = (chunk.get("content") or "")[:240]
-        citations.append(
-            {
-                "title": metadata.get("regulation_title")
-                or metadata.get("source_file")
-                or "Source",
-                "source_file": metadata.get("source_file"),
-                "snippet": snippet,
-            }
-        )
-    return citations

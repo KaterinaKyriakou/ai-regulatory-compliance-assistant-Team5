@@ -1,9 +1,3 @@
-"""
-file: src/mainprogram.py
-
-
-"""
-
 from src.team5Rag.core.config import settings
 
 from team5Rag.embeddings import AzureEmbeddingModel
@@ -30,7 +24,7 @@ def main():
         top_k=settings.TOP_K,
     )
 
-    #rag.ingest()
+    rag.ingest()
 
     question = "Summarize the main points of the document."
 

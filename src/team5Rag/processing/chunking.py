@@ -13,7 +13,7 @@ def get_embedding_model():
     Return configured LangChain Azure OpenAI Embeddings
     """
     return AzureOpenAIEmbeddings(
-        azure_deployment=settings.AZURE_OPENAI_EMBEDDING_DEPLOYMENT,
+        azure_deployment=settings.EMBEDDING_MODEL_NAME,
         openai_api_version=settings.AZURE_OPENAI_API_VERSION,
         azure_endpoint=settings.AZURE_OPENAI_ENDPOINT,
         openai_api_key=settings.AZURE_OPENAI_API_KEY,
@@ -33,7 +33,7 @@ def chunk_text(text: str) -> list[str]:
     splitter = SemanticChunker(
         embeddings=embeddings,
         breakpoint_threshold_type="percentile",
-        breakpoint_threshold_amount=95, 
+        breakpoint_threshold_amount=70, 
     )
 
     return splitter.split_text(text)
@@ -44,6 +44,9 @@ def create_chunks(pages: list[dict]) -> list[dict[str, str | int]]:
     Create chunks with metadata
     """
     chunk_rows = []
+    
+    print(f"Loaded {len(pages)} pages from PDF")
+    print("First page sample:", pages[0] if pages else "No pages!")
 
     for page in pages:
         text = page.get("text")
