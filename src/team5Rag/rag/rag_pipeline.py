@@ -8,23 +8,39 @@ using a language model.
 
 from src.team5Rag.processing.chunking import create_chunks
 from src.team5Rag.ingestion.readers import DocumentLoader
+from src.team5Rag.ingestion.downloaders import DownloadManager
+from src.team5Rag.core.domain import MetadataHandler
 from pathlib import Path
 
 
 class RAGPipeline:
-    def __init__(self, embedding_model, vector_store, llm, top_k: int, loader: DocumentLoader | None = None, ):
+    def __init__(self, embedding_model, vector_store, llm, top_k: int, download: bool = False, loader: DocumentLoader | None = None, ):
         self.embedding_model = embedding_model
         self.vector_store = vector_store
         self.llm = llm
         self.top_k = top_k
         self.loader = loader or DocumentLoader()
+        self.download = download
+
 
     def ingest(self, source_path: Path = Path("docs")):
         """
         Full ingestion pipeline: chunk → embed → store
         """
+        if self.download:
+            print("Downloading documents...")
+            download_manager = DownloadManager(output_dir=source_path)
+            download_metadata = download_manager.load()
+        else:
+            download_metadata = None
         print("Reading Documents...")
         pages = self.loader.load(Path(source_path))
+        print("Handling metadata...")
+        metadata_handler = MetadataHandler(
+            downloader_results=download_metadata,
+            parser_results=pages
+        )
+        pages = metadata_handler.merge_metadata()
         print("Creating chunks...")
         chunks = create_chunks(pages)
         print(f"Created {len(chunks)} chunks.")
