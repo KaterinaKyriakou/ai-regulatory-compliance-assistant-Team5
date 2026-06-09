@@ -26,9 +26,6 @@ class RAGPipeline:
         """
         if source_path is None:
             source_path = self.pdf_path
-            print(f'Path in: {source_path}')
-            
-        print(f'Path out: {source_path}')
         
         print("Reading Documents...")
         pages = self.loader.load(Path(source_path))
