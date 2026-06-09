@@ -6,7 +6,7 @@ building a context from the retrieved chunks, and generating an answer
 using a language model.
 """
 
-from src.team5Rag.processing.chunking import create_chunks
+from src.team5Rag.processing.chunking import SemanticChunkingPipeline, RecursiveChunkingPipeline
 from src.team5Rag.ingestion.readers import DocumentLoader
 from src.team5Rag.ingestion.downloaders import DownloadManager
 from src.team5Rag.core.domain import MetadataHandler
@@ -42,7 +42,11 @@ class RAGPipeline:
         )
         pages = metadata_handler.merge_metadata()
         print("Creating chunks...")
-        chunks = create_chunks(pages)
+        chunking_pipeline = RecursiveChunkingPipeline(
+            chunk_size=1000,
+            chunk_overlap=200,
+        )
+        chunks = chunking_pipeline.create_chunks(pages)
         print(f"Created {len(chunks)} chunks.")
 
         print("Creating embeddings...")
