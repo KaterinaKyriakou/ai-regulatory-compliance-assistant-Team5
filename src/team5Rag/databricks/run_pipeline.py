@@ -102,14 +102,37 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         action="store_false",
         help="Do not push to Azure AI Search (default).",
     )
+    parser.add_argument(
+        "--source-dir",
+        default=None,
+        help="Local folder of documents to ingest (default: data/ingest). Falls back to the "
+        "configured CELEX sources if the folder is missing/empty.",
+    )
     parser.set_defaults(push_to_index=False)
     return parser.parse_args(argv)
+
+
+def _resolve_sources(source_dir: str | None):
+    """Build sources from a local folder, falling back to the default catalog."""
+    from team5Rag.databricks.sources import sources_from_directory
+
+    target = source_dir or config.INGEST_DIR
+    try:
+        sources = sources_from_directory(target)
+    except FileNotFoundError:
+        sources = []
+    if sources:
+        logger.info("Ingesting %d document(s) from %s", len(sources), target)
+        return sources
+    logger.warning("No documents found in %s; using the default configured (CELEX) sources", target)
+    return None
 
 
 def main(argv: list[str] | None = None) -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(name)s | %(message)s")
     args = _parse_args(argv)
-    run(distributed=not args.driver, push_to_index=args.push_to_index)
+    sources = _resolve_sources(args.source_dir)
+    run(distributed=not args.driver, sources=sources, push_to_index=args.push_to_index)
 
 
 if __name__ == "__main__":

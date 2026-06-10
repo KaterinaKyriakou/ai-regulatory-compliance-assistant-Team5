@@ -29,10 +29,14 @@ from __future__ import annotations
 import logging
 import os
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from dotenv import load_dotenv
 
 logger = logging.getLogger(__name__)
+
+# Repo root (config.py lives at src/team5Rag/databricks/config.py -> parents[3]).
+REPO_ROOT = Path(__file__).resolve().parents[3]
 
 # Load a local .env when present (no-op on a Databricks cluster, where the
 # values come from the job environment / secret scope instead).
@@ -74,6 +78,12 @@ GOLD_TABLE: str = _fqn(GOLD_TABLE_NAME)
 # CREATE VOLUME on the schema, so we target the volume that already exists.
 VOLUME_NAME: str = _env("TEAM5_VOLUME", "volume")
 VOLUME_PATH: str = f"/Volumes/{CATALOG}/{SCHEMA}/{VOLUME_NAME}"
+
+# --- Local ingestion drop-folder ---------------------------------------------
+# Default local folder the pipeline ingests from when no source directory is
+# given (the API's POST /ingest and the run_pipeline CLI both default to it).
+# Drop your already-downloaded regulatory PDFs/DOCX/HTML here, then ingest.
+INGEST_DIR: str = _env("TEAM5_INGEST_DIR", str(REPO_ROOT / "data" / "ingest"))
 
 # --- databricks-connect ------------------------------------------------------
 # Local ~/.databrickscfg *auth profile* used for local dry-runs only. This is a

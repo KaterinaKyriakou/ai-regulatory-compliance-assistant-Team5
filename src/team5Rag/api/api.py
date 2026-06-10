@@ -43,7 +43,6 @@ logger = logging.getLogger(__name__)
 logging.getLogger("azure").setLevel(logging.WARNING)
 
 # The web UI lives at src/team5Rag/web/index.html.
-# This file is src/team5Rag/api/api.py, so its parent's parent is src/team5Rag.
 WEB_DIR = Path(__file__).resolve().parent.parent / "web"
 
 app = FastAPI(
@@ -203,17 +202,35 @@ def ingest(request: IngestRequest, background_tasks: BackgroundTasks):
     Runs in the background (the pipeline is heavy: Spark + embeddings + upload),
     returning immediately. Poll GET /health -> ingest for progress/result.
     """
+    from team5Rag.databricks.sources import sources_from_directory
+
+    # Default to the local drop-folder (data/ingest) when no path is given.
+    source_dir = request.source_dir or dbx_config.INGEST_DIR
+
+    # Validate up-front so the caller gets immediate feedback instead of a
+    # silent background run that ingests nothing.
+    try:
+        found = sources_from_directory(source_dir)
+    except FileNotFoundError:
+        raise HTTPException(status_code=400, detail=f"Ingestion folder not found: {source_dir}")
+    if not found:
+        raise HTTPException(
+            status_code=400,
+            detail=f"No supported documents (pdf/docx/html/json/xml) found in {source_dir}.",
+        )
+
     # Claim the slot synchronously under the lock (the background task only runs
     # after this returns, so setting `running` inside it would race).
     with _ingest_lock:
         if _ingest_state["running"]:
             raise HTTPException(status_code=409, detail="An ingestion is already running.")
         _ingest_state["running"] = True
-    background_tasks.add_task(_run_ingest, request.source_dir, request.push_to_index)
+    background_tasks.add_task(_run_ingest, source_dir, request.push_to_index)
     return {
         "status": "started",
         "message": "Medallion pipeline started in the background. Poll /health for progress.",
-        "source_dir": request.source_dir or "(default configured sources)",
+        "source_dir": source_dir,
+        "documents_found": len(found),
         "push_to_index": request.push_to_index,
     }
 
