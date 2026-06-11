@@ -10,9 +10,9 @@ isn't in the documents, it says so instead of inventing one.
 ## What we use
 
 - **Databricks + Delta Lake (PySpark)** — the medallion ingestion pipeline
-  (Bronze → Silver → Gold) under Unity Catalog (`accenture2026dbcks.team5`).
+  (Bronze → Silver → Gold).
 - **Azure OpenAI** — `text-embedding-3-small` (1536-dim vectors) + `gpt-4.1` (answers).
-- **Azure AI Search** — the `team5` index; hybrid (vector + keyword) retrieval.
+- **Azure AI Search** — hybrid (vector + keyword) retrieval.
 - **FastAPI** — the `/query` + `/health` API behind the single-file web UI.
 - **uv** — Python dependency / environment manager.
 - **Docker** — containerized API (`docker/`).

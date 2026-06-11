@@ -39,7 +39,6 @@ dev = [
 ]
 
 [project.scripts]
-main = "team5Rag.main:main"
 medallion = "team5Rag.databricks.run_pipeline:main"
 
 [build-system]
