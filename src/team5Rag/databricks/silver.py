@@ -6,21 +6,22 @@ Silver turns the raw Bronze documents into clean, retrieval-sized chunks with
 rich metadata. It reads ``...team5.bronze_regulatory_documents``, and for each
 document:
 
-    1. PARSE     the raw bytes into clean text (PyMuPDF for PDF, python-docx for
-       DOCX, stdlib parsers for HTML/JSON/XML).
-    2. CHUNK     using a *section-aware* strategy for regulatory text — split on
-       ``Article N`` boundaries first, then recursive character splitting within
-       each section so chunks stay self-contained and citeable.
+    1. PARSE     the raw bytes into clean text — delegated to the format-specific
+       :class:`~team5Rag.databricks.parsers.Parser` classes (PyMuPDF for PDF,
+       python-docx for DOCX, stdlib parsers for HTML/JSON/XML).
+    2. CHUNK     using :class:`~team5Rag.databricks.chunkers.SectionAwareChunker`
+       — split on ``Article N`` boundaries first, then a recursive inner strategy
+       within each section so chunks stay self-contained and citeable.
     3. ENRICH    every chunk with metadata: regulation title, issuing authority,
        publication date, category, version, article references, compliance
        domain and full source provenance (carried from Bronze).
     4. DEDUPLICATE identical chunks via a content hash.
     5. WRITE     to ``...team5.silver_document_chunks``.
 
-The heavy parse/chunk work runs **distributed** through Spark's
-``mapInPandas`` (one pandas batch per partition) — this is PySpark, not a local
-pandas pipeline. The parse/chunk helpers are pure functions so they can also be
-exercised directly (used by the local dry-run and unit checks).
+The heavy parse/chunk work runs **distributed** through Spark's ``mapInPandas``
+(one pandas batch per partition) — PySpark, not a local pandas pipeline. The
+parse/chunk logic lives in the reusable Parser/Chunker classes so it can also be
+exercised directly (the local dry-run and unit checks).
 """
 
 from __future__ import annotations
@@ -30,19 +31,36 @@ import re
 from hashlib import sha256
 
 from team5Rag.databricks import config
+from team5Rag.databricks.chunkers import SectionAwareChunker
+from team5Rag.databricks.parsers import DocumentParser
 
 logger = logging.getLogger(__name__)
 
-# Matches EU-style article headers at the start of a line: "Article 5", "Article 17a".
-_ARTICLE_HEADER = re.compile(r"(?m)^\s*(Article\s+\d+[a-z]?)\b")
 # Matches any inline article reference, for the article_references metadata list.
 _ARTICLE_REFERENCE = re.compile(r"\bArticle\s+\d+[a-z]?\b")
-# Collapses runs of whitespace introduced by PDF extraction.
-_WHITESPACE = re.compile(r"[ \t ]+")
+
+# Reusable parser + chunker instances. One instance per process is reused across
+# documents — efficient in driver mode and per-executor under mapInPandas.
+_PARSER: DocumentParser | None = None
+_CHUNKER: SectionAwareChunker | None = None
+
+
+def _get_parser() -> DocumentParser:
+    global _PARSER
+    if _PARSER is None:
+        _PARSER = DocumentParser()
+    return _PARSER
+
+
+def _get_chunker() -> SectionAwareChunker:
+    global _CHUNKER
+    if _CHUNKER is None:
+        _CHUNKER = SectionAwareChunker()  # section-aware + recursive inner strategy
+    return _CHUNKER
 
 
 # =============================================================================
-# Pure helpers (no Spark) — parsing
+# Enrichment helpers (no Spark)
 # =============================================================================
 def parse_pages(file_type: str, raw_content: bytes) -> list[dict]:
     """Parse raw document bytes into a list of ``{page_number, text}`` dicts.
@@ -255,8 +273,8 @@ def _content_hash(content: str) -> str:
 def build_chunks_for_document(bronze_row: dict) -> list[dict]:
     """Turn one Bronze row (dict-like) into a list of enriched Silver chunk rows.
 
-    Pure function: no Spark. ``bronze_row`` must expose the Bronze columns
-    (document_id, file_type, raw_content, regulation_title, ...).
+    Pure (no Spark): parses the raw bytes via the Parser classes and chunks via
+    the SectionAwareChunker, then attaches provenance/enrichment from Bronze.
     """
     document_id = bronze_row["document_id"]
     raw_content = bronze_row["raw_content"]
@@ -264,10 +282,12 @@ def build_chunks_for_document(bronze_row: dict) -> list[dict]:
         raw_content = bytes(raw_content)
 
     publication_date = celex_year(bronze_row.get("celex_id"))
+    parser = _get_parser()
+    chunker = _get_chunker()
 
     rows: list[dict] = []
     chunk_index = 0
-    for page in parse_pages(bronze_row.get("file_type"), raw_content):
+    for page in parser.parse(bronze_row.get("file_type"), raw_content):
         page_number = page["page_number"]
         # for chunk in section_aware_chunks(page["text"]):
         for chunk in section_aware_semantic_chunks(page["text"]):

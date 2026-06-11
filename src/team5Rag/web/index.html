@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>AI Regulatory Compliance Assistant — Team 5</title>
+<title>Get Trained Get Hired · Accenture Code.Hub</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=GT+Walsheim:wght@400;500;700&family=Graphik:wght@300;400;500;600&display=swap" rel="stylesheet">
@@ -69,6 +69,8 @@ nav {
   color: var(--white); letter-spacing: -0.3px;
 }
 .nav-title span { color: var(--purple-light); }
+.nav-subtitle { font-size: 12px; color: var(--gray-400); letter-spacing: 0.04em; }
+.nav-subtitle span { color: var(--purple-light); }
 .nav-regulation-pills { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; }
 .reg-pill {
   font-size: 11px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase;
@@ -299,14 +301,8 @@ footer {
 
   <nav>
     <div class="nav-inner">
-      <div class="nav-title">AI Regulatory Compliance Assistant &nbsp;<span>· Team 5</span></div>
-      <div class="nav-regulation-pills">
-        <span class="reg-pill active">GDPR</span>
-        <span class="reg-pill active">DORA</span>
-        <span class="reg-pill active">NIS2</span>
-        <span class="reg-pill active">AI Act</span>
-        <span class="reg-pill active">DGA</span>
-      </div>
+      <div class="nav-title">Get Trained Get Hired &nbsp;·&nbsp;<span>Accenture Code.Hub</span></div>
+      <div class="nav-subtitle">AI Regulatory Compliance Assistant&nbsp;<span>· Team 5</span></div>
       <div class="health-row" title="System status">
         <span class="health-dot checking" id="health-dot"></span>
         <span class="health-text" id="health-text">Checking services…</span>
@@ -342,36 +338,6 @@ footer {
       <div class="search-bottom">
         <div class="search-shortcuts">
           <span class="kbd">⌘</span><span class="kbd">↵</span>
-        </div>
-      </div>
-    </div>
-
-    <div>
-      <div class="suggested-label">Suggested queries</div>
-      <div class="suggested-grid">
-        <div class="suggested-card" onclick="fillAndAsk('When must a personal data breach be notified under GDPR?')">
-          <div class="suggested-card-reg" style="color:#A100FF;">GDPR · Art. 33</div>
-          <div class="suggested-card-q">Breach notification timelines and obligations</div>
-        </div>
-        <div class="suggested-card" onclick="fillAndAsk('What are the ICT risk management requirements under DORA?')">
-          <div class="suggested-card-reg" style="color:#00D4C8;">DORA · Ch. II</div>
-          <div class="suggested-card-q">ICT risk management framework requirements</div>
-        </div>
-        <div class="suggested-card" onclick="fillAndAsk('What obligations apply to high-risk AI systems under the AI Act?')">
-          <div class="suggested-card-reg" style="color:#FFB800;">AI Act · Art. 9</div>
-          <div class="suggested-card-q">High-risk AI system obligations & conformity</div>
-        </div>
-        <div class="suggested-card" onclick="fillAndAsk('What are the incident reporting requirements under NIS2?')">
-          <div class="suggested-card-reg" style="color:#C45FFF;">NIS2 · Art. 23</div>
-          <div class="suggested-card-q">Significant incident reporting thresholds</div>
-        </div>
-        <div class="suggested-card" onclick="fillAndAsk('What are the penalties for GDPR non-compliance?')">
-          <div class="suggested-card-reg" style="color:#A100FF;">GDPR · Art. 83</div>
-          <div class="suggested-card-q">Maximum fines & administrative penalties</div>
-        </div>
-        <div class="suggested-card" onclick="fillAndAsk('How does the Data Governance Act define data intermediaries?')">
-          <div class="suggested-card-reg" style="color:#00D4C8;">DGA · Art. 10</div>
-          <div class="suggested-card-q">Data intermediary services & conditions</div>
         </div>
       </div>
     </div>
@@ -414,6 +380,36 @@ footer {
       <div id="citations-area" style="display:none;" class="citations-section">
         <div class="citations-label">Source Citations</div>
         <div id="citations-list"></div>
+      </div>
+    </div>
+
+    <div>
+      <div class="suggested-label">Suggested queries</div>
+      <div class="suggested-grid">
+        <div class="suggested-card" onclick="fillAndAsk('When must a personal data breach be notified under GDPR?')">
+          <div class="suggested-card-reg" style="color:#A100FF;">GDPR · Art. 33</div>
+          <div class="suggested-card-q">Breach notification timelines and obligations</div>
+        </div>
+        <div class="suggested-card" onclick="fillAndAsk('What are the ICT risk management requirements under DORA?')">
+          <div class="suggested-card-reg" style="color:#00D4C8;">DORA · Ch. II</div>
+          <div class="suggested-card-q">ICT risk management framework requirements</div>
+        </div>
+        <div class="suggested-card" onclick="fillAndAsk('What obligations apply to high-risk AI systems under the AI Act?')">
+          <div class="suggested-card-reg" style="color:#FFB800;">AI Act · Art. 9</div>
+          <div class="suggested-card-q">High-risk AI system obligations & conformity</div>
+        </div>
+        <div class="suggested-card" onclick="fillAndAsk('What are the incident reporting requirements under NIS2?')">
+          <div class="suggested-card-reg" style="color:#C45FFF;">NIS2 · Art. 23</div>
+          <div class="suggested-card-q">Significant incident reporting thresholds</div>
+        </div>
+        <div class="suggested-card" onclick="fillAndAsk('What are the penalties for GDPR non-compliance?')">
+          <div class="suggested-card-reg" style="color:#A100FF;">GDPR · Art. 83</div>
+          <div class="suggested-card-q">Maximum fines & administrative penalties</div>
+        </div>
+        <div class="suggested-card" onclick="fillAndAsk('How does the Data Governance Act define data intermediaries?')">
+          <div class="suggested-card-reg" style="color:#00D4C8;">DGA · Art. 10</div>
+          <div class="suggested-card-q">Data intermediary services & conditions</div>
+        </div>
       </div>
     </div>
 

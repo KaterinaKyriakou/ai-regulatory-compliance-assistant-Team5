@@ -77,11 +77,15 @@ def get_workspace_client(profile: str | None = None):
 
     On a Databricks cluster ambient auth works with no profile. Locally we use
     the configured ~/.databrickscfg auth profile (``config.DATABRICKS_PROFILE``;
-    "train16" in this workspace, override via DATABRICKS_CONFIG_PROFILE).
+    "train16" in this workspace, override via DATABRICKS_CONFIG_PROFILE) — unless
+    explicit ``DATABRICKS_HOST`` + ``DATABRICKS_TOKEN`` are set, in which case the
+    SDK reads them from the environment (headless, no browser needed).
     """
     from databricks.sdk import WorkspaceClient
 
-    if os.getenv("DATABRICKS_RUNTIME_VERSION"):  # running inside Databricks
+    # Inside Databricks (ambient auth) or when explicit host+token are present
+    # (headless — server/CI/container), let the SDK read credentials from the env.
+    if os.getenv("DATABRICKS_RUNTIME_VERSION") or (os.getenv("DATABRICKS_HOST") and os.getenv("DATABRICKS_TOKEN")):
         return WorkspaceClient()
     return WorkspaceClient(profile=profile or config.DATABRICKS_PROFILE)
 
