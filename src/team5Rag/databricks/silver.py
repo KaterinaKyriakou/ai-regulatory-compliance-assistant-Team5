@@ -164,27 +164,68 @@ def _split_into_sections(text: str) -> list[tuple[str | None, str]]:
     return sections
 
 
-def section_aware_chunks(text: str, chunk_size: int | None = None, chunk_overlap: int | None = None) -> list[dict]:
-    """Section-aware + recursive chunking of one page's text.
+# def section_aware_chunks(text: str, chunk_size: int | None = None, chunk_overlap: int | None = None) -> list[dict]:
+#     """Section-aware + recursive chunking of one page's text.
 
-    First splits on article boundaries (so a chunk rarely straddles two
-    articles), then applies LangChain's RecursiveCharacterTextSplitter within
-    each section to respect the configured size/overlap. Returns a list of
-    ``{section_reference, content}`` dicts.
-    """
-    from langchain_text_splitters import RecursiveCharacterTextSplitter
+#     First splits on article boundaries (so a chunk rarely straddles two
+#     articles), then applies LangChain's RecursiveCharacterTextSplitter within
+#     each section to respect the configured size/overlap. Returns a list of
+#     ``{section_reference, content}`` dicts.
+#     """
+#     from langchain_text_splitters import RecursiveCharacterTextSplitter
 
-    chunk_size = chunk_size or config.CHUNK_SIZE
-    chunk_overlap = chunk_overlap or config.CHUNK_OVERLAP
-    splitter = RecursiveCharacterTextSplitter(chunk_size=chunk_size, chunk_overlap=chunk_overlap)
+#     chunk_size = chunk_size or config.CHUNK_SIZE
+#     chunk_overlap = chunk_overlap or config.CHUNK_OVERLAP
+#     splitter = RecursiveCharacterTextSplitter(chunk_size=chunk_size, chunk_overlap=chunk_overlap)
 
-    chunks: list[dict] = []
+#     chunks: list[dict] = []
+#     for section_ref, section_text in _split_into_sections(text):
+#         for piece in splitter.split_text(section_text):
+#             piece = piece.strip()
+#             if piece:
+#                 chunks.append({"section_reference": section_ref, "content": piece})
+#     return chunks
+
+def semantic_chunks(text: str) -> list[dict]:
+    """Semantic chunking — σπάει όπου αλλάζει το νόημα (βάσει embeddings)."""
+    from langchain_experimental.text_splitter import SemanticChunker
+    from langchain_openai import AzureOpenAIEmbeddings
+
+    embeddings = AzureOpenAIEmbeddings(
+        azure_deployment=config.EMBEDDING_DEPLOYMENT,
+        azure_endpoint=config.AZURE_OPENAI_ENDPOINT,
+        api_key=config.AZURE_OPENAI_API_KEY,
+        api_version=config.AZURE_OPENAI_API_VERSION,
+        dimensions=config.EMBEDDING_DIMENSIONS,
+    )
+    splitter = SemanticChunker(
+        embeddings,
+        breakpoint_threshold_type="percentile",
+        # 70 = σπάει όταν το semantic distance είναι στο top 30% — περισσότερα, μικρότερα chunks
+        breakpoint_threshold_amount=70,
+    )
+    docs = splitter.create_documents([text])
+    return [
+        {"section_reference": None, "content": doc.page_content}
+        for doc in docs
+        if doc.page_content.strip()
+    ]
+
+
+def section_aware_semantic_chunks(text: str) -> list[dict]:
+    """Hybrid: Article boundaries πρώτα, semantic chunking μέσα σε κάθε section."""
+    results = []
     for section_ref, section_text in _split_into_sections(text):
-        for piece in splitter.split_text(section_text):
-            piece = piece.strip()
-            if piece:
-                chunks.append({"section_reference": section_ref, "content": piece})
-    return chunks
+        # Μικρές sections (<= 1000 chars) κρατάμε ως έχουν
+        if len(section_text) <= config.CHUNK_SIZE:
+            if section_text.strip():
+                results.append({"section_reference": section_ref, "content": section_text})
+        else:
+            # Μεγάλες sections → semantic chunking
+            for chunk in semantic_chunks(section_text):
+                chunk["section_reference"] = section_ref
+                results.append(chunk)
+    return results
 
 
 def extract_article_references(text: str) -> list[str]:
@@ -228,7 +269,8 @@ def build_chunks_for_document(bronze_row: dict) -> list[dict]:
     chunk_index = 0
     for page in parse_pages(bronze_row.get("file_type"), raw_content):
         page_number = page["page_number"]
-        for chunk in section_aware_chunks(page["text"]):
+        # for chunk in section_aware_chunks(page["text"]):
+        for chunk in section_aware_semantic_chunks(page["text"]):
             content = chunk["content"]
             rows.append(
                 {
