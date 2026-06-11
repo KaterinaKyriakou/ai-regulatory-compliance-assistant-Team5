@@ -198,6 +198,77 @@ cluster/job** — the same access and audit story as the tables. Bronze records 
 Volume path alongside the raw bytes, so the lineage from "file in the lake" to
 "row in Bronze" is explicit.
 
+### Why the downloader stays local — and is kept verbatim from the course material
+Downloading is the **only** step that must run on the user's machine *before* any
+bytes reach Databricks: the pipeline's job is "fetch the document, then ship it to
+the lake (Volume → Bronze → Silver → Gold)." Everything after the fetch is heavy,
+governed, cloud work; the fetch is a handful of HTTP GETs that produce the raw
+input. So `downloaders.py` runs locally, lands files in `data/ingest`, and the rest
+of the pipeline reads from there.
+
+The module was **copied verbatim from `examples/evaluation/downloaders.py`**, with
+the *only* change being the default output path (`data/ingest`). That is a
+deliberate choice, not laziness: the course/example code is shared material the
+whole cohort works from, and diverging from it invites subtle drift (a renamed
+field, a different failure shape) that makes our pipeline harder to reconcile with
+the reference. Keeping it byte-for-byte means anyone who knows the example knows
+our downloader. It carries its own small class hierarchy — `EurLexDocument`
+(a CELEX-id dataclass), a `Downloader` ABC, `EurLexDownloader` (tries PDF → HTML →
+XML by CELEX id, with a plain `"AI-Regulatory-Assistant/1.0"` User-Agent, recording
+each failure), and a `DownloadManager.load()` that fans out across downloaders.
+
+`run_pipeline.py` integrates it behind a `--download` flag: `main()` first runs
+`DownloadManager(output_dir=config.INGEST_DIR).load()` to populate `data/ingest`,
+*then* `_resolve_sources(args.source_dir)` reads that folder via
+`sources_from_directory`. **Why auto-download is unreliable here:** EUR-Lex now sits
+behind an **AWS WAF JavaScript challenge**, so a headless client (no JS engine)
+typically gets a challenge page instead of the PDF and fetches **0 files**. The
+code treats `--download` as best-effort and says so in the log — when 0 files land,
+the documented fallback is to **download the PDFs manually in a browser into
+`data/ingest` and re-run without `--download`**. (Bronze's own
+`download_source`/`_validate_payload` guard the same wall from the other side:
+they detect the `awswaf`/`challenge-container`/HTTP-202 signature and raise a clear
+error rather than poisoning Bronze with a challenge page.) The two download paths
+differ on purpose: the verbatim `downloaders.py` uses a minimal User-Agent and is
+kept faithful to the example; Bronze's inline downloader sends browser-like headers
+and retries 202s, but neither can solve a JS challenge — hence the manual fallback.
+
+### Why explicit Databricks connection fields (host + token), with an OAuth-profile fallback
+Earlier, the Databricks connection was **implicit** — the code assumed you were
+already logged in and just called `DatabricksSession.builder…`. That works on one
+developer's laptop and nowhere else: it is invisible (nothing in the repo says
+*how* you authenticate), and it cannot run **headless** (a server, CI runner, or
+scheduled Databricks job has no browser to complete an interactive login). Making
+the connection explicit fixes both.
+
+`.env` now declares the connection plainly:
+`DATABRICKS_HOST=https://adb-7405617412243394.14.azuredatabricks.net`,
+`DATABRICKS_CONFIG_PROFILE=train16`, and a **commented**
+`# DATABRICKS_TOKEN=""`. Both `config.get_spark()` (for Spark/databricks-connect)
+and `bronze.get_workspace_client()` (for Volume file uploads) follow the same
+rule: **prefer an explicit `DATABRICKS_HOST` + `DATABRICKS_TOKEN` from the
+environment** when both are present, otherwise **fall back to the cached
+`~/.databrickscfg` OAuth profile** (`train16`).
+
+| | Host + Personal Access Token | OAuth profile (`databricks auth login -p train16`) |
+|---|---|---|
+| **How auth happens** | A long-lived token string read straight from the env — no interaction | A browser login, cached in `~/.databrickscfg` under a profile name |
+| **Headless? (server / CI / Databricks job)** | **Yes** — no browser needed | No — the initial login needs a browser |
+| **Reproducible in the repo** | Yes — `DATABRICKS_HOST` is committed, the token comes from a secret | Partly — the *profile name* is committed, the cached credential is per-machine |
+| **Why the code prefers the token when present** | It is the headless, deployment-correct path; the profile is the local-dev convenience | — |
+
+**Why the token is commented out anyway:** this workspace has **Personal Access
+Tokens disabled** for the user, so a token literally cannot be issued right now.
+With `DATABRICKS_TOKEN` unset, the `if os.getenv("DATABRICKS_HOST") and
+os.getenv("DATABRICKS_TOKEN")` check is `False`, and the code falls back to the
+`train16` OAuth profile — which is why local runs require
+`databricks auth login -p train16` first. The wiring is **ready** for the headless
+path: the day PATs are enabled, uncommenting one line in `.env` flips every
+connection to token auth with no code change. (On an actual Databricks cluster a
+third path wins before either of these: a global `spark` / ambient auth already
+exists, so `get_spark()` returns it and `get_workspace_client()` constructs a
+`WorkspaceClient()` with no profile.)
+
 ---
 
 ## Section 4 — Why Each Layer Exists
@@ -230,8 +301,12 @@ store the result.
 
 **Why section-aware + `RecursiveCharacterTextSplitter`** (and not the
 alternatives): regulatory documents have a **strong hierarchical structure** —
-Articles, paragraphs, points. The pipeline first splits on `Article N` boundaries,
-then applies a recursive splitter within each section.
+Articles, paragraphs, points. `SectionAwareChunker.chunk()` first splits the page
+text on `Article N` boundaries (the regex `^\s*(Article\s+\d+[a-z]?)\b`, matching
+"Article 5", "Article 17a"), then applies a recursive splitter *within* each
+section. Text before the first article header (recitals/preamble) is emitted as a
+section with `section_reference=None`; a document with no article headers is
+chunked as a single section — so nothing is dropped.
 
 - vs **fixed-size splitting**: would slice mid-sentence and merge two unrelated
   Articles into one chunk, destroying legal coherence. An answer almost always
@@ -240,13 +315,84 @@ then applies a recursive splitter within each section.
   topically coherent, but **slower, non-deterministic, and it spends embedding
   calls just to chunk**. For text that is *already* explicitly structured by law,
   the structure gives you most of that coherence for free — so section-aware
-  recursive is the better cost/quality trade. (A `SemanticChunker` does exist in
-  the project's legacy local path; the production medallion pipeline deliberately
-  uses the recursive approach. It's a config swap if priorities change.)
+  recursive is the better cost/quality trade. **There is no semantic chunker in
+  this codebase** — the medallion pipeline uses recursive splitting only. If that
+  trade ever changes, `get_chunker()` (see *Why class-based parsers and chunkers*)
+  is the single line you'd edit to return a different strategy.
 
-The recursive splitter also **bounds chunk size** (≈1000 chars, 200 overlap) so
-each chunk fits the embedding model and leaves room in the LLM's context window,
-while the overlap keeps a definition that straddles a boundary intact.
+The recursive splitter also **bounds chunk size** (`config.CHUNK_SIZE` = 1000
+chars, `config.CHUNK_OVERLAP` = 200) so each chunk fits the embedding model and
+leaves room in the LLM's context window, while the overlap keeps a definition that
+straddles a boundary intact. `RecursiveChunker` reads those two values with
+`config.X if arg is None else arg` (not `arg or config.X`) precisely so that an
+explicit `chunk_overlap=0` is honoured rather than silently replaced by the
+default.
+
+### Why class-based parsers and chunkers (polymorphism + the strategy pattern)
+Parsing and chunking used to be **inline functions inside `silver.py`** — a
+growing `if file_type == "pdf" … elif … else` for parsing, and a single hard-coded
+splitter for chunking. They were refactored into two small dedicated modules,
+`parsers.py` and `chunkers.py`, for two *different* OO reasons. The refactor was
+**behaviour-preserving**: the same section-aware Article-N split feeding the same
+recursive 1000/200 splitter, just relocated behind interfaces — `silver.py` no
+longer contains the algorithm, only the call.
+
+**Parsing is polymorphism — many format handlers, one interface.** Every format
+(PDF, DOCX, HTML, JSON/XML/plain text) does the *same job* — "raw bytes →
+`[{page_number, text}]`" — but each needs a *different implementation*: PyMuPDF
+(`fitz`) reads a PDF per page from an in-memory stream, `python-docx` flattens a
+DOCX to one logical page, a stdlib `HTMLParser` strips `script`/`style` and keeps
+visible text, and `TextParser` decodes bytes as UTF-8 (`utf-8-sig`). That is the
+textbook shape for a class hierarchy:
+
+| | Inline `if/elif` dispatcher (the old way) | `Parser` ABC + subclasses (now) |
+|---|---|---|
+| **Add a new format** | Edit a growing branch inside `silver.py`, risk breaking the others | Write one new `Parser` subclass; the dispatcher finds it via `can_parse` |
+| **Test one format** | Must drive it through `silver.py` | Instantiate the parser, call `.parse(bytes)` directly |
+| **Shared contract** | Implicit — each branch returns "whatever" | Enforced by the `parse(raw_content) -> [{page_number, text}]` abstract method |
+| **Unknown extension** | Easy to forget the `else` and silently drop the doc | `DocumentParser` falls back to `TextParser` by design — degrades, never drops |
+
+`DocumentParser` is the dispatcher: it holds the list of parsers, asks each one
+`can_parse(file_type)`, and routes to the first match — falling back to plain-text
+decode for anything unrecognised. This is **runtime polymorphism**: the call site
+(`silver.py`) says `parser.parse(file_type, raw_content)` and never names a
+concrete format.
+
+**Chunking is the strategy pattern — one interchangeable algorithm behind a seam.**
+There is, today, exactly *one* chunking algorithm (`RecursiveChunker`). So why a
+`Chunker` ABC and a `get_chunker()` factory at all? Because chunking is the part of
+this pipeline **most likely to be swapped** — a semantic chunker, a layout-aware
+chunker, a different size/overlap regime are all plausible future experiments, and
+each brings different dependencies and cost. The *strategy pattern* makes the
+algorithm a pluggable object so the call site never has to change when the strategy
+does. `get_chunker()` is that **single swap seam**: `SectionAwareChunker` and
+`silver.py` ask it for *a* chunker and use whatever it returns, so trying a new
+strategy is one edited line in one function — not a hunt-and-replace through the
+pipeline. `SectionAwareChunker` is a deliberate *composition*: it owns the
+article-boundary logic and delegates the within-section splitting to whatever
+inner `Chunker` it was given, so the "where to cut" policy and the "how to split"
+strategy evolve independently.
+
+**When plain functions would actually be the better call — and why this isn't that
+case.** Classes are not free: an ABC, a registry, and a factory are more moving
+parts than two functions. If this system parsed **one** format forever and chunked
+**one** way forever, a `parse_pdf(bytes)` function and a `chunk(text)` function
+would be simpler, and adding indirection would be over-engineering. But this
+codebase is the opposite on *both* axes: it already dispatches across **four**
+parser families (multi-format dispatch is here *today*), and chunking is a near-
+certain future swap (the strategy seam earns its keep the first time anyone tries
+a second algorithm). Polymorphism pays off precisely when there is *real variation
+behind a shared contract* — which is exactly the situation here, and why the
+class-based shape is the right call rather than cargo-culted abstraction.
+
+**Why these live in `databricks/`, importable on a Spark executor.** `silver.py`
+runs the parse/chunk work distributed via `mapInPandas`, so the parser/chunker
+code is **serialised to the executors**. Both modules therefore depend only on
+libraries declared in `pyproject` (PyMuPDF, python-docx, langchain-text-splitters)
+plus the standard library — no driver-only state. `silver.py` keeps one
+process-wide `DocumentParser` and one `SectionAwareChunker` as lazy singletons
+(`_get_parser()` / `_get_chunker()`), reused across documents within a process /
+per executor, so the objects are built once, not per document.
 
 **Why metadata enrichment here changes what the system can do:** a bare chunk is
 just text. Attaching `regulation_title`, `issuing_authority`, `section_reference`,
@@ -461,6 +607,140 @@ to prevent any site from calling your API from a user's browser.
 
 ---
 
+## Section 8 — Why Evaluation and Metrics
+
+### Why measure at all
+You cannot improve what you cannot measure. Without an evaluation harness you have
+**no way** to tell whether a prompt edit helped or hurt, whether `gpt-4.1` beats a
+cheaper model on *your* questions, or whether the system that worked last week
+still works after someone re-indexed the corpus. The danger is specific to LLMs:
+they **sound confident even when they are wrong**. A fluent, well-formatted answer
+gives no signal about its correctness — so "it looks good in the demo" is not
+evidence. For a compliance tool, where a wrong breach-notification deadline is a
+real liability, "we tested it" has to mean *we scored it against known-good
+answers*, not *we eyeballed a few queries*. The `evaluation/` package exists to turn
+answer quality from a vibe into a number.
+
+### Two quality axes: faithfulness vs relevance
+These are **independent** properties, and an answer can fail either one alone:
+
+- **Faithfulness** = *is the answer grounded in the source — does it invent
+  nothing?* A faithful answer says only what the retrieved context supports. This
+  is the property RAG exists to enforce, and the one a hallucination violates.
+- **Relevance** = *does the answer address the question that was actually asked?*
+  A relevant answer is on-topic for the user's query.
+
+The two failure modes are different problems with different fixes:
+
+| | High relevance | Low relevance |
+|---|---|---|
+| **High faithfulness** | The goal: on-topic *and* grounded | **True but off-topic** — accurately quotes the source, but answers a question the user didn't ask (retrieval pulled the wrong-but-real passage) |
+| **Low faithfulness** | **On-topic but wrong** — confidently answers the right question with invented or unsupported facts (the dangerous hallucination) | Worst case: off-topic *and* made up |
+
+Scoring both axes separately tells you *which* thing broke — a retrieval problem
+(off-topic context) looks different from a generation problem (the model embellished
+beyond its context).
+
+### Why two tiers of scoring (heuristic proxies *and* an LLM judge)
+The package scores every answer **twice**, cheaply then properly, because each tier
+covers the other's weakness.
+
+**Tier 1 — heuristic proxies (`metrics.py`): cheap, deterministic, but only
+proxies.** Two pure-Python functions, no API calls:
+- `evaluate_faithfulness(output, reference)` = `difflib.SequenceMatcher(None,
+  output, reference).ratio()` — the string-similarity overlap between the answer
+  and a known-good reference answer (0..1).
+- `evaluate_relevance(output, query)` = `|query_terms ∩ output_terms| /
+  |query_terms|` — the fraction of the question's words that reappear in the answer
+  (it guards against an empty query by returning `0.0`).
+
+These are fast and reproducible (run them a thousand times, get the same number),
+which makes them perfect for a quick regression signal. But be honest about what
+they are: **string similarity is NOT true faithfulness.** A correct answer phrased
+differently from the reference scores low; a wrong answer that happens to share
+wording scores high. Word-overlap relevance is blind to synonyms. They are useful
+*proxies* and a sanity floor — not the verdict.
+
+**Tier 2 — LLM-as-judge (`llm_judge.py`): the grounded version.** A *judge* LLM
+reads the question, the context, and the model's answer, and returns a strict JSON
+verdict validated by the `JudgeResult` pydantic schema: `relevance_score` (0–5),
+`faithfulness_score` (0–5, or `None` when there is no context), a short reason for
+each, and an `overall_pass`. The thresholds are `RELEVANCE_MIN = FAITHFULNESS_MIN =
+4` — a case passes only if relevance ≥ 4 *and* (when context is present)
+faithfulness ≥ 4. The judge is **conservative by design**: an unsupported claim
+should cost points. `judge_answer` defends against the model itself: it strips
+markdown ```json fences before parsing, sets `faithfulness_score = None` when the
+context is empty, and degrades to a failing `JudgeResult` (rather than crashing the
+run) if the JSON is malformed or fails schema validation. This is real faithfulness
+— a reasoning model checking *claim by claim* whether the answer is supported by the
+source — which the string-similarity proxy can only gesture at.
+
+**Why the judge is our own model.** `_get_judge()` reuses the project's
+`AzureOpenAIChatLLM().client` (the underlying LangChain `AzureChatOpenAI`). We do
+not stand up a separate judge model — the same Azure OpenAI deployment that answers
+queries also grades them, which keeps the dependency surface small and the judge as
+capable as the system it evaluates.
+
+### Why evaluation is OFFLINE, not per-query
+The harness runs as a **batch job over a dataset** (`run_eval.py`), never inside the
+live `/query` path. Two reasons:
+
+1. **Faithfulness needs a reference you only have offline.** The heuristic
+   faithfulness metric compares the answer against a *known-good `expected`
+   answer* — a golden answer that exists only in the curated dataset, not for an
+   arbitrary live question a user just typed.
+2. **Judging every live query would double the LLM cost and latency.** Every
+   `/query` would fire a *second* LLM call (the judge) before returning — paying
+   twice and waiting longer on the hot path, for a score the user never sees.
+   Quality is a property you verify in CI/before a release, not on every request.
+
+### What the System Under Test is, and what the judge actually sees
+`run_eval.run_pipeline(dataset_path, k)` wires the pieces so the thing being graded
+is **our real product**, not a mock:
+
+- The **System Under Test is our own `rag.answer(question, k)`** — the same
+  retrieval-augmented answer the API serves. We grade the system we ship.
+- The **judge's `context` is the chunks the RAG actually retrieved.**
+  `_context_from_chunks` joins the `snippet`s from the answer's `chunks_used` into
+  one block, so faithfulness is judged against *the very evidence the system used to
+  answer* — not against some external ground truth the system never saw. If the
+  answer claims something those retrieved snippets don't support, the judge catches
+  it. (When retrieval returns nothing, the context is empty and faithfulness is
+  reported as `None` — relevance alone decides.)
+
+Per case it computes all three signals: `heuristic_faithfulness` (only when an
+`expected` reference is present), `heuristic_relevance`, and the LLM-judge verdict.
+`_summarize` rolls them into a headline dict — `{dataset, num_cases, pass_rate,
+avg_relevance, avg_faithfulness_over_context, avg_heuristic_relevance, duration_sec,
+failed_cases}` — and `_save_artifacts` writes `results.csv`, `results.json`, and
+`summary.json` into `data/eval_outputs/`.
+
+### Why a golden / ground-truth dataset
+The judge and the heuristics both need a **fixed set of questions with known-good
+answers** to score against — a *golden dataset* (a.k.a. ground-truth set). Ours is
+`data/eval/eval_dataset.jsonl`: **6 hand-written cases** —
+`gdpr-breach-72h`, `gdpr-dpo-mandatory`, `gdpr-max-fines`,
+`dora-ict-risk-framework`, `dora-major-incident-report`, `psd2-sca` — each a JSON
+object `{id, question, context, expected}`. The `context` is intentionally left
+blank (`""`): this is a RAG system, so the context is *retrieved at eval time* from
+the live index rather than hard-coded; `expected` holds the short reference answer
+the heuristic faithfulness metric compares against. A golden set is what makes the
+score *stable and meaningful* — the same questions every run, so a number going down
+means the system got worse, not that the questions changed.
+
+### How it runs (and why it isn't an endpoint)
+The harness runs **from the repo root** as a module:
+
+    uv run python -m src.team5Rag.evaluation.run_eval
+
+It is deliberately **not a console-script and not an API endpoint.** It imports via
+the `src.team5Rag.*` root (hence the `src.`-prefixed module path), and there is **no
+`/evaluate` route** — evaluation is an offline developer/CI tool, not a product
+surface a user calls. `main()` takes `--dataset` and `--k`; the outputs land in
+`data/eval_outputs/` for inspection or to gate a build.
+
+---
+
 ## Section 9 — Why These Dependencies
 
 For each library: not *what* it does, but *why it was the right choice here*.
@@ -468,7 +748,7 @@ For each library: not *what* it does, but *why it was the right choice here*.
 - **PySpark** — the distributed compute engine. Chosen because the pipeline must
   scale beyond one machine's memory and parallelize parsing/embedding; pandas
   can't. It's also the native language of Databricks.
-- **Delta Lake (delta-spark)** — the table format under every medallion table.
+- **Delta Lake** — the table format under every medallion table. (Provided by the Databricks runtime/cluster, **not** pinned as a pip dependency; the code uses it via `.format("delta")` + `MERGE INTO`.)
   Chosen over plain Parquet for ACID + `MERGE` (idempotent re-ingestion) + time
   travel; over a classic RDBMS for Spark-native analytical scale.
 - **databricks-connect** — runs local Spark code against the remote cluster. This
@@ -484,16 +764,22 @@ For each library: not *what* it does, but *why it was the right choice here*.
   REST API because index schemas, vector fields, and vector queries are
   fiddly — typed models (`SearchField`, `VectorizedQuery`, HNSW config) make them
   correct and readable.
-- **langchain-text-splitters** — provides `RecursiveCharacterTextSplitter`, a
-  well-tuned, edge-case-hardened splitter. Chosen over writing our own because the
+- **langchain-text-splitters** — provides `RecursiveCharacterTextSplitter`, the
+  well-tuned, edge-case-hardened splitter that backs `RecursiveChunker` (the only
+  chunking strategy in the pipeline). Chosen over writing our own because the
   separator-hierarchy logic is easy to get subtly wrong; we use just this thin
   slice rather than adopting the whole framework. (`langchain-openai` /
-  `langchain-experimental` also back the legacy `AzureChatOpenAI` wrapper and the
-  optional `SemanticChunker`.)
-- **PyMuPDF (`fitz`)** — PDF text extraction. Chosen over `pypdf` for noticeably
-  better extraction quality and speed on dense, multi-column legal PDFs, and
-  because it reads cleanly from an in-memory byte stream (the cloud-friendly path).
-- **python-docx** — DOCX parsing, for the non-PDF sources the corpus may include.
+  `langchain-core` also back the `AzureChatOpenAI` wrapper, which the LLM-as-judge
+  reuses as its judge model — see Section 8.)
+- **PyMuPDF (`fitz`)** — PDF text extraction in `PdfParser`. Chosen over `pypdf` for
+  noticeably better extraction quality and speed on dense, multi-column legal PDFs,
+  and because it reads cleanly from an in-memory byte stream (the cloud-friendly
+  path — the parser must run on a Spark executor with no local file).
+- **python-docx** — DOCX parsing in `DocxParser`, for the non-PDF sources the
+  corpus may include. (HTML and JSON/XML/plain-text parsing use only the standard
+  library — no extra dependency.)
+- **pydantic** — also powers the evaluation `JudgeResult` schema: the judge LLM's
+  JSON is validated against it, so a malformed verdict is caught, not trusted.
 - **FastAPI** — the API framework (see Section 7): typed, self-documenting, async-
   capable, right-sized.
 - **Pydantic / pydantic-settings** — declarative, typed validation. Powers the
@@ -538,9 +824,35 @@ testable, version-controlled).
   you'd run at scale.
 - **Automated ingestion** — forced manual download (the EUR-Lex workaround, below).
 - **Observability** — beyond `/health` there are no metrics/traces.
-- **Answer-quality evaluation** — no automated regression/eval suite for
-  retrieval or generation quality.
 - **Secrets management** — `.env` locally rather than a managed vault.
+
+**Now addressed (no longer a gap):** *answer-quality evaluation*. There is now an
+offline harness (`evaluation/`, Section 8) that scores `rag.answer` against a golden
+dataset with both heuristic proxies and an LLM-as-judge — the starting point for a
+quality gate, even if it is not yet wired into CI.
+
+### Why no container this round — the read/write split that makes it correct
+The pipeline has **two workloads with opposite runtime profiles**, and recognising
+that is *why the API was deliberately not containerized* here:
+
+- **Ingestion is a batch WRITE.** Download → Bronze/Volume → Silver → Gold → push to
+  the `team5` Azure AI Search index. It needs Spark and the warehouse, it is heavy,
+  and it runs **occasionally** (when new regulations arrive). It runs locally via
+  `run_pipeline --driver` or as a Databricks job.
+- **Serving is a continuous READ.** The FastAPI process only answers `/query` by
+  hitting the Azure AI Search index. It is light, latency-sensitive, and runs
+  **all the time**. Critically, **the API never needs Databricks at query time** —
+  the read path touches only Azure AI Search.
+
+These are different shapes that should live in different runtimes: the write side
+belongs on Spark/a job scheduler; the read side is a plain query server. That is
+the production-correct decomposition, and it is exactly why bundling them into one
+container would be the *wrong* move — you would couple a heavy, occasional batch job
+to a lightweight, always-on server, and force the serving process to carry the
+Spark/Databricks dependency it never uses on the hot path. So this round ships **no
+container**: ingestion and serving stay as separate runtimes by design. (There is
+no Dockerfile, no compose file, and no container build in this codebase — the split
+itself *is* the deployment story.)
 
 ### Where a production system at scale would differ
 - Run Silver/Gold **distributed** on a dedicated job cluster (or as a scheduled
@@ -552,7 +864,8 @@ testable, version-controlled).
 - **Async clients, caching** (query-embedding and answer caches), and index
   **replicas/sharding** for throughput and HA.
 - A **CI/CD pipeline** that builds the wheel, runs tests, and deploys the bundle;
-  an **eval harness** that fails the build if answer quality regresses.
+  **wire the existing eval harness (Section 8) into it** so a drop in answer quality
+  fails the build (the harness exists; gating on it is the next step).
 - **Observability**: distributed tracing across API → Search → LLM, cost metrics,
   and alerting.
 
@@ -582,3 +895,36 @@ heavy cloud pipeline cleanly separated from the fragile fetch step.
 The current system is a **correct, well-structured prototype that proves the
 architecture end to end** — and is honest about the production hardening that
 remains.
+
+---
+
+## Section 11 — How To Run It (the canonical flow)
+
+The whole system runs as the read/write split described in Section 10 — ingestion
+(write) and serving (read) are separate commands, and evaluation is a third,
+offline one. From the repo root:
+
+```bash
+databricks auth login -p train16
+uv run python -m team5Rag.databricks.run_pipeline --download --driver --index
+uv run uvicorn src.team5Rag.api.api:app --reload     # -> http://localhost:8000
+uv run python -m src.team5Rag.evaluation.run_eval     # -> data/eval_outputs/
+```
+
+- **`databricks auth login -p train16`** — establishes the OAuth profile the
+  ingestion pipeline authenticates with (recall: PATs are disabled for this user,
+  so the code falls back to this profile — see *Why explicit Databricks connection
+  fields*). The serving and evaluation steps do **not** need Databricks.
+- **`run_pipeline --download --driver --index`** — the WRITE path: best-effort
+  download into `data/ingest`, then Bronze → Silver → Gold driver-side, then push to
+  the `team5` Azure AI Search index. If `--download` fetches 0 files (the EUR-Lex
+  AWS WAF challenge), drop the PDFs into `data/ingest` manually and re-run without
+  `--download`.
+- **`uvicorn … api:app --reload`** — the READ path: the FastAPI query server on
+  `http://localhost:8000` (UI at `GET /`, the product at `POST /query`).
+- **`run_eval`** — the offline quality harness, writing `results.csv` /
+  `results.json` / `summary.json` to `data/eval_outputs/`.
+
+**You can skip ingestion to try the system today.** The `team5` Azure AI Search
+index already holds **~942 chunks** from a prior run, so the API answers questions
+immediately — re-ingesting is only needed to add or refresh regulations.

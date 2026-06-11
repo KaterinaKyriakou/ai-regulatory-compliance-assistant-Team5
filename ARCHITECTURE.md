@@ -33,7 +33,10 @@ source documents, it says so rather than inventing one.
 | **Azure OpenAI** | `text-embedding-3-small` turns text into 1536-dim vectors; `gpt-4.1` generates the grounded answers. |
 | **Azure AI Search** | Stores the embedded chunks and serves **vector + hybrid retrieval** (the `team5` index). |
 | **FastAPI** | The HTTP API layer (`/query`, `/health`, `/ingest`) the UI calls. |
-| **PyMuPDF (`fitz`) + LangChain text splitters** | Parse PDF/DOCX/HTML bytes and chunk regulatory text (section-aware + recursive). |
+| **Class-based parsers (`parsers.py`)** | `DocumentParser` dispatches raw bytes to a `Parser` subclass — `PdfParser` (PyMuPDF/`fitz`), `DocxParser` (python-docx), `HtmlParser` (stdlib `HTMLParser`), `TextParser` (json/xml/txt + fallback) — returning page-tagged text. |
+| **Class-based chunkers (`chunkers.py`)** | `SectionAwareChunker` splits on `Article N`, then a `Chunker` strategy (`RecursiveChunker`, LangChain `RecursiveCharacterTextSplitter`) chunks within each section; `get_chunker()` is the single seam for swapping the strategy. |
+| **Downloaders (`downloaders.py`)** | `EurLexDownloader` / `DownloadManager` fetch EU regulations from EUR-Lex by CELEX (PDF→HTML→XML) into the local `data/ingest` folder (best-effort — see WAF note). |
+| **Evaluation package (`evaluation/`)** | Offline RAG quality scoring: heuristic metrics (`metrics.py`), an LLM-as-judge (`llm_judge.py`), a golden dataset loader (`dataset.py`), and the `run_eval.py` runner. |
 | **databricks-connect / databricks-sdk** | Lets the pipeline run against the live Databricks workspace from a laptop or a server. |
 | **Vanilla HTML/CSS/JS (`index.html`)** | A single-file front end — no build step — that calls the API. |
 | **uv** | Python dependency & virtual-environment manager. |
@@ -44,8 +47,10 @@ source documents, it says so rather than inventing one.
 
 ```mermaid
 flowchart TD
-    subgraph LOCAL["Local machine (download only)"]
-        PDF["EU regulatory PDFs<br/>(downloaded manually / by browser)"]
+    subgraph LOCAL["Local machine (download + ingest trigger)"]
+        DL["downloaders.py<br/>EurLexDownloader / DownloadManager<br/>(CELEX -> PDF/HTML/XML)"]
+        INGEST["data/ingest/<br/>(local drop-folder)"]
+        PDF["EU regulatory PDFs<br/>(downloaded manually / by browser<br/>when EUR-Lex WAF blocks the client)"]
     end
 
     subgraph DBX["Databricks + Delta Lake (accenture2026dbcks.team5)"]
@@ -68,8 +73,10 @@ flowchart TD
 
     UI["index.html (browser)"]
 
-    PDF -- "raw bytes (upload)" --> VOL
-    PDF -- "bytes + metadata (MERGE)" --> BRONZE
+    DL -- "fetch by CELEX (best-effort)" --> INGEST
+    PDF -- "manual drop" --> INGEST
+    INGEST -- "sources_from_directory()" --> BRONZE
+    INGEST -- "raw bytes (upload)" --> VOL
     BRONZE -- "parse + chunk + enrich" --> SILVER
     SILVER -- "embed each chunk" --> GOLD
     GOLD <-- "embeddings" --> AOAI
@@ -87,10 +94,35 @@ flowchart TD
     API -- "JSON" --> UI
 ```
 
+### Offline evaluation path (separate from serving)
+
+The evaluation harness runs **offline** against the same RAG chain — it never
+touches the API or the ingestion pipeline.
+
+```mermaid
+flowchart LR
+    DS["data/eval/eval_dataset.jsonl<br/>(6 golden cases)"]
+    RUN["run_eval.run_pipeline(dataset, k)"]
+    RAGA["rag.answer(question, k)<br/>(System Under Test)"]
+    HEUR["metrics.py<br/>heuristic faithfulness + relevance"]
+    JUDGE["llm_judge.judge_answer()<br/>(LLM-as-judge, 0..5)"]
+    OUT["data/eval_outputs/<br/>results.csv / results.json / summary.json"]
+
+    DS --> RUN
+    RUN -- "each case: question, k" --> RAGA
+    RAGA -- "answer + chunks_used" --> RUN
+    RUN -- "answer vs expected" --> HEUR
+    RUN -- "question + retrieved context + answer" --> JUDGE
+    HEUR --> OUT
+    JUDGE --> OUT
+```
+
 ### What each arrow carries
 
-- **PDF → Volume:** raw document **bytes** uploaded via `WorkspaceClient.files.upload`.
-- **PDF → Bronze:** a Delta `MERGE` row containing the **raw bytes (`BINARY`)** plus provenance (source URL, authority, file type, timestamps).
+- **downloaders.py → data/ingest:** EU regulations fetched by CELEX (PDF→HTML→XML priority) and written to the local **`data/ingest`** drop-folder (best-effort — EUR-Lex's AWS WAF usually blocks the headless client, so the PDFs are dropped in manually instead).
+- **data/ingest → Bronze:** `sources_from_directory()` turns each parseable file in the folder into a `RegulatorySource`; Bronze reads the bytes.
+- **data/ingest → Volume:** raw document **bytes** uploaded via `WorkspaceClient.files.upload`.
+- **Bronze write:** a Delta `MERGE` row containing the **raw bytes (`BINARY`)** plus provenance (source URL, authority, file type, timestamps).
 - **Bronze → Silver:** Bronze rows are read as a Spark DataFrame; bytes are parsed to text, chunked, and enriched → **chunk rows** (one row per chunk, with metadata + `article_references` array).
 - **Silver → Gold:** each chunk's `content` string is embedded → the same row **plus an `embedding` `ARRAY<FLOAT>` (1536 floats)**.
 - **Gold ↔ Azure OpenAI:** text strings out, **1536-dim float vectors** back.
@@ -106,11 +138,12 @@ flowchart TD
 
 ### 3.1 Document ingestion pipeline (orchestrator)
 
-- **What it does:** runs the whole medallion pipeline end to end (Bronze → Silver → Gold → optional index push).
+- **What it does:** runs the whole medallion pipeline end to end (optional local download → Bronze → Silver → Gold → optional index push).
 - **File(s):** [`src/team5Rag/databricks/run_pipeline.py`](src/team5Rag/databricks/run_pipeline.py)
-- **Input:** an optional list of `RegulatorySource` (or a local directory); flags `distributed` and `push_to_index`.
+- **Input:** an optional list of `RegulatorySource` (or a local directory); CLI flags `--driver` (driver-side parse/embed vs distributed), `--index` / `--no-index` (push to Azure AI Search), `--source-dir` (local folder of documents, default `data/ingest`), and `--download` (first populate `data/ingest` via the downloader, then ingest it).
 - **Output:** a summary dict `{bronze_documents, silver_chunks, gold_embedded_chunks, indexed_documents}`.
-- **Connects to:** calls `bronze.ingest_bronze` → `silver.transform_silver` → `gold.build_gold` → (optional) `azure_search.push_gold_to_index`. Exposed as the `medallion` console-script and runnable via `python -m team5Rag.databricks.run_pipeline`.
+- **Transformation / flow:** `main()` → if `--download`, run `DownloadManager(output_dir=config.INGEST_DIR).load()` to populate `data/ingest` (best-effort; warns and continues when EUR-Lex's WAF yields 0 files) → `_resolve_sources(args.source_dir)` calls `sources_from_directory(target)` to build sources from the folder (falling back to the default CELEX catalog if the folder is missing/empty) → `run(...)`.
+- **Connects to:** `run()` calls `bronze.ingest_bronze` → `silver.transform_silver` → `gold.build_gold` → (optional) `azure_search.push_gold_to_index`. Exposed as the `medallion` console-script and runnable via `python -m team5Rag.databricks.run_pipeline`.
 
 The **configured sources** live in [`sources.py`](src/team5Rag/databricks/sources.py):
 `RegulatorySource` (one document, with `celex_id` / `url` / `local_path` + provenance metadata), a `DEFAULT_SOURCES` catalog (GDPR, DORA, MiFID II, PSD2, AMLD5), and `sources_from_directory()` to build sources from a folder of already-downloaded files.
@@ -149,7 +182,10 @@ The **configured sources** live in [`sources.py`](src/team5Rag/databricks/source
 - **File(s):** [`src/team5Rag/databricks/silver.py`](src/team5Rag/databricks/silver.py)
 - **Input:** the Bronze table.
 - **Output:** rows in `accenture2026dbcks.team5.silver_document_chunks`.
-- **Transformation:** runs distributed via Spark `mapInPandas` (parse/chunk per partition). PDFs parsed with PyMuPDF, DOCX with python-docx, HTML/JSON/XML with stdlib parsers. Text is split on `Article N` headers first, then `RecursiveCharacterTextSplitter` (1000 chars, 200 overlap). Deduped on a content hash.
+- **Transformation:** runs distributed via Spark `mapInPandas` (`_chunk_partition` parse/chunk per partition; `transform_silver(distributed=...)` toggles distributed vs driver-side). **Parsing and chunking are now delegated to the reusable class-based modules — the algorithm no longer lives inline in `silver.py`:**
+  - `_get_parser()` returns a lazily-built singleton [`DocumentParser`](src/team5Rag/databricks/parsers.py) (one per process / per executor); `build_chunks_for_document` calls `parser.parse(file_type, raw_content)` → `[{page_number, text}]`. (PDF via PyMuPDF, DOCX via python-docx, HTML/JSON/XML via stdlib — see [§3.10](#310-parsers--documentparser--parser-subclasses).)
+  - `_get_chunker()` returns a lazily-built singleton [`SectionAwareChunker`](src/team5Rag/databricks/chunkers.py); for each page, `chunker.chunk(page["text"])` → `[{section_reference, content}]`. The chunker splits on `Article N` headers first, then runs `RecursiveChunker` (LangChain `RecursiveCharacterTextSplitter`, `config.CHUNK_SIZE`=1000 / `CHUNK_OVERLAP`=200) within each section. (See [§3.11](#311-chunkers--sectionawarechunker--chunker-strategies).) **Chunking is RECURSIVE (section-aware + recursive character splitting); there is no semantic chunker in this codebase.**
+  - `silver.py` then attaches enrichment/provenance (`extract_article_references`, `celex_year`, the Bronze metadata) and dedups on `_content_hash(content)`.
 - **Schema (20 columns):**
 
   | column | type | meaning |
@@ -252,11 +288,73 @@ The **configured sources** live in [`sources.py`](src/team5Rag/databricks/source
 
 - **What it does:** a single-file UI. The user types a question, sees a grounded answer, citation cards (regulation title · article · authority · year, with a "View source" link), and a live **health indicator** in the nav.
 - **File(s):** [`src/team5Rag/web/index.html`](src/team5Rag/web/index.html)
+- **Layout / chrome:** a sticky nav with the title **"Get Trained Get Hired · Accenture Code.Hub"** and a `.nav-subtitle` **"AI Regulatory Compliance Assistant · Team 5"**, plus the health dot. The old per-regulation **reg-pill** boxes (GDPR / DORA / NIS2 …) have been **removed** from the nav. The **"Suggested queries"** grid (6 cards) now sits **below** the answer area (it was previously above it); clicking a card calls `fillAndAsk(q)`.
 - **API calls it makes:**
-  - `POST /query` `{question, k:5}` when the user submits → renders `answer` + `citations`.
-  - `GET /health` on load and every 30s → sets the nav health dot ("Online · N chunks indexed" / "Degraded" / "API offline").
-- **Safety:** citation text is HTML-escaped; citation links pass through `safeHttpUrl()` (http/https only) so a malicious `source_url` can't inject script.
-- **Connects to:** the FastAPI app (same origin when served at `/`).
+  - `POST /query` `{question, k:5}` when the user submits (`ask()`) → renders `answer` + `citations`. **No `backend` field is sent.** The answer's "backend" tag is hard-coded client-side to `"Azure AI Search"`.
+  - `GET /health` on load and every 30s (`checkHealth()`) → sets the nav health dot ("Online · N chunks indexed" / "Degraded: …" / "API offline").
+- **Safety:** citation text is HTML-escaped (`escapeHtml`); citation links pass through `safeHttpUrl()` (http/https only) so a malicious `source_url` can't inject script.
+- **Connects to:** the FastAPI app (same origin when served at `/`; `API_BASE = window.location.origin`).
+
+### 3.10 Parsers — `DocumentParser` + `Parser` subclasses
+
+- **What it does:** turns raw document **bytes** into clean, page-tagged text, dispatching by file type. Replaces the old inline parsing functions that used to live in `silver.py`.
+- **File(s):** [`src/team5Rag/databricks/parsers.py`](src/team5Rag/databricks/parsers.py)
+- **Input:** a `file_type` token (e.g. `"pdf"`) + `raw_content: bytes`.
+- **Output:** `list[dict]` of `{page_number, text}` (one entry per logical page).
+- **Transformation / classes:**
+  - `Parser` (ABC) — shared contract: `file_types: frozenset[str]`, `can_parse(file_type) -> bool`, `parse(raw_content) -> [{page_number, text}]`.
+  - `PdfParser` (`file_types={"pdf"}`) — PyMuPDF (`fitz`), opens the bytes as an in-memory stream and emits **one entry per page**.
+  - `DocxParser` (`{"docx"}`) — python-docx; joins non-blank paragraphs into a single page.
+  - `HtmlParser` (`{"html","htm"}`) — stdlib `html.parser.HTMLParser`, skipping `<script>`/`<style>`, decoded `utf-8-sig`.
+  - `TextParser` (`{"json","xml","txt"}`) — `utf-8-sig` decode kept whole; **also the graceful fallback** for unknown types.
+  - `clean_text()` — whitespace normaliser (collapses intra-line whitespace, trims lines, drops blank lines).
+  - `DocumentParser` — the **dispatcher**: `parse(file_type, raw_content)` selects the first parser whose `can_parse` matches, else falls back to `TextParser` (logs a warning).
+- **Connects to:** instantiated once per process by `silver._get_parser()`; runs both driver-side and on Spark executors under `mapInPandas`. Depends only on `pymupdf` / `python-docx` + the standard library (so it is importable on executors).
+
+### 3.11 Chunkers — `SectionAwareChunker` + `Chunker` strategies
+
+- **What it does:** splits a block of text into retrieval-sized chunks. The splitting **strategy** is a swappable class, so the Silver layer asks for *a* chunker without knowing which one it gets. Replaces the old inline chunking logic in `silver.py`.
+- **File(s):** [`src/team5Rag/databricks/chunkers.py`](src/team5Rag/databricks/chunkers.py)
+- **Input:** a text string.
+- **Output:** for the inner strategy, `list[str]`; for `SectionAwareChunker.chunk(text)`, `list[dict]` of `{section_reference, content}`.
+- **Transformation / classes:**
+  - `Chunker` (ABC) — `split(text) -> list[str]`.
+  - `RecursiveChunker` — LangChain `RecursiveCharacterTextSplitter`; size/overlap default to `config.CHUNK_SIZE` / `config.CHUNK_OVERLAP` but use `config.X if arg is None else arg` so an explicit `0` (e.g. no overlap) is honoured.
+  - `get_chunker()` — factory returning the configured inner strategy (currently `RecursiveChunker`); the **single seam** for swapping the strategy later (e.g. a future semantic chunker) without editing `SectionAwareChunker` or `silver.py`.
+  - `SectionAwareChunker` — wraps an inner `Chunker`. `split_into_sections(text)` splits on the `_ARTICLE_HEADER` regex (matches `Article N` / `Article 17a` at line start). Text before the first article (preamble/recitals) becomes a section with `section_reference=None`; documents with no article headers are chunked as one section. `chunk(text)` runs the inner chunker **per section** and returns `[{section_reference, content}, ...]`.
+- **Connects to:** instantiated once per process by `silver._get_chunker()`. Knobs: `config.CHUNK_SIZE=1000`, `config.CHUNK_OVERLAP=200`.
+
+### 3.12 Downloaders — `EurLexDownloader` / `DownloadManager`
+
+- **What it does:** fetches EU regulations from EUR-Lex by CELEX id into the local **`data/ingest`** drop-folder, so `--download` can populate it before ingestion. Copied **verbatim** from `examples/evaluation/downloaders.py`, the only change being the default output path → `data/ingest`.
+- **File(s):** [`src/team5Rag/databricks/downloaders.py`](src/team5Rag/databricks/downloaders.py)
+- **Input:** an optional list of `EurLexDocument` (defaults to a built-in catalog: gdpr, dora, psd2, mifid_ii, amld5, crr, crd_iv, ai_act).
+- **Output:** files written to `output_dir` + a `list[dict]` of per-document metadata; failures recorded on `self.failures`.
+- **Transformation / classes:**
+  - `EurLexDocument` (dataclass) — `name`, `celex_id`.
+  - `Downloader` (ABC) — `__init__(output_dir="data/ingest")` creates the folder; abstract `download_all()`; tracks `failures`.
+  - `EurLexDownloader` — `download_all(documents=None)` / `download_one(document)`. Tries formats in **`FORMAT_PRIORITY = [".pdf", ".html", ".xml"]`** by CELEX, sends a simple `User-Agent: "AI-Regulatory-Assistant/1.0"`, writes the first OK response and returns its metadata; non-OK responses and `RequestException`s are appended to `failures`. `_hash_file()` computes a SHA-256.
+  - `DownloadManager` — `load()` runs every configured downloader and concatenates results.
+- **Connects to:** invoked by `run_pipeline.main()` when `--download` is passed (`DownloadManager(output_dir=config.INGEST_DIR).load()`), then `_resolve_sources` reads the folder via `sources_from_directory`.
+- **WAF reality:** EUR-Lex sits behind an **AWS WAF JavaScript challenge**, so the headless client usually fetches **0 files**. The pipeline logs a warning and continues; in practice you download the PDFs manually into `data/ingest`.
+
+### 3.13 Evaluation package — offline RAG scoring
+
+- **What it does:** measures answer quality **offline** by running a golden dataset through *this* project's RAG and scoring each answer with cheap heuristics **and** an LLM-as-judge. Applies the same metric logic as `examples/evaluation`, pointed at `rag.answer`.
+- **File(s):**
+  [`src/team5Rag/evaluation/metrics.py`](src/team5Rag/evaluation/metrics.py),
+  [`src/team5Rag/evaluation/llm_judge.py`](src/team5Rag/evaluation/llm_judge.py),
+  [`src/team5Rag/evaluation/dataset.py`](src/team5Rag/evaluation/dataset.py),
+  [`src/team5Rag/evaluation/run_eval.py`](src/team5Rag/evaluation/run_eval.py),
+  [`src/team5Rag/evaluation/__init__.py`](src/team5Rag/evaluation/__init__.py).
+- **Input:** a JSONL golden dataset (default `data/eval/eval_dataset.jsonl`) + `--k`.
+- **Output:** `data/eval_outputs/{results.csv, results.json, summary.json}` and a printed summary.
+- **Transformation / modules:**
+  - `metrics.py` — `evaluate_faithfulness(output, reference)` = `difflib.SequenceMatcher(None, output, reference).ratio()` (string-similarity proxy, 0..1); `evaluate_relevance(output, query)` = `|query_terms ∩ output_terms| / |query_terms|` (term overlap; guards empty query → 0.0).
+  - `llm_judge.py` — `JudgeResult` (pydantic: `relevance_score` 0–5, `relevance_reason`, `faithfulness_score` 0–5 or `None`, `faithfulness_reason`, `overall_pass`); `JUDGE_SYSTEM` prompt; thresholds `RELEVANCE_MIN = FAITHFULNESS_MIN = 4`; `judge_answer(question, context, model_answer)` invokes the judge, defensively parses JSON (strips ```` ``` ```` markdown fences), sets `faithfulness_score=None` when context is empty, and validates via pydantic (degrading to a failing `JudgeResult` rather than crashing on bad/invalid output). **The judge is the project's own model** — `AzureOpenAIChatLLM().client` (the underlying LangChain `AzureChatOpenAI`).
+  - `dataset.py` — `EvalCase` dataclass (`id`, `question`, `context=""`, `expected=""`); `load_jsonl(path)` (skips blank lines).
+  - `run_eval.py` — `run_pipeline(dataset_path, k)`: the **System Under Test is `rag.answer(question, k)`**; the judge's "context" is `_context_from_chunks(result["chunks_used"])` — the joined snippets the RAG actually retrieved — so faithfulness is judged against the real evidence. Per case it computes `heuristic_faithfulness` (vs `expected`, only when present), `heuristic_relevance`, and the LLM-judge verdict. `_summarize` → `{dataset, num_cases, pass_rate, avg_relevance, avg_faithfulness_over_context, avg_heuristic_relevance, duration_sec, failed_cases}`; `_save_artifacts` writes the CSV/JSON. `main()` takes `--dataset` / `--k`.
+- **How to run:** from the repo root, `uv run python -m src.team5Rag.evaluation.run_eval`. It imports via the `src.team5Rag.*` root, so it is **not** a console-script. There is **no `/evaluate` API endpoint** — evaluation is a separate offline command. (Full detail in [Section 11](#section-11--evaluation).)
 
 ---
 
@@ -268,16 +366,16 @@ The **configured sources** live in [`sources.py`](src/team5Rag/databricks/source
    *Code:* `sources.py` `RegulatorySource`. *Input:* file path. *Output:* a source object.
 
 2. **Bronze write.** `bronze.ingest_bronze` reads the bytes, uploads them to `/Volumes/accenture2026dbcks/team5/volume/32016R0679_EN.pdf`, and `MERGE`s a Bronze row.
-   *Code:* `bronze.py` (`download_source` → `upload_to_volume` → `write_bronze`). *Input:* bytes. *Output:* 1 Bronze row (`raw_content` = 982,296 bytes, `document_id`=`GDPR`).
+   *Code:* `bronze.py` (`download_source` → `upload_to_volume` → `write_bronze`). *Input:* bytes. *Output:* 1 Bronze row (`raw_content` = the raw PDF bytes — ~1 MB in this example, `document_id`=`GDPR`).
 
-3. **Silver transformation.** `silver.transform_silver` parses the PDF (PyMuPDF), splits on `Article N`, recursively chunks, extracts `article_references`, dedups.
-   *Code:* `silver.py` (`build_chunks_for_document`). *Input:* Bronze rows. *Output:* **512 Silver chunk rows** (e.g. one with `section_reference="Article 33"`, `article_references=["Article 33","Article 34"]`).
+3. **Silver transformation.** `silver.transform_silver` delegates parsing to `DocumentParser` (`PdfParser`/PyMuPDF here) and chunking to `SectionAwareChunker` (split on `Article N`, then `RecursiveChunker`), then `silver.py` extracts `article_references` and dedups on a content hash.
+   *Code:* `silver.py` (`build_chunks_for_document` → `parsers.DocumentParser.parse` + `chunkers.SectionAwareChunker.chunk`). *Input:* Bronze rows. *Output:* the document's Silver chunk rows (e.g. one with `section_reference="Article 33"`, `article_references=["Article 33","Article 34"]`).
 
 4. **Gold embedding.** `gold.build_gold` embeds each chunk's `content` with `text-embedding-3-small`.
-   *Code:* `gold.py` (`embed_texts`). *Input:* Silver rows. *Output:* **512 Gold rows**, each with a 1536-float `embedding`.
+   *Code:* `gold.py` (`embed_texts`). *Input:* Silver rows. *Output:* **one Gold row per chunk** (≈512 for the GDPR PDF — an illustrative figure; the exact count depends on the document and `CHUNK_SIZE`/`CHUNK_OVERLAP`), each with a 1536-float `embedding`.
 
 5. **Push to Azure AI Search.** `azure_search.push_gold_to_index` maps each Gold row to a search document and uploads in batches.
-   *Code:* `azure_search.py` (`_gold_row_to_document` → `SearchClient.upload_documents`). *Input:* Gold rows. *Output:* **512 documents** in the `team5` index.
+   *Code:* `azure_search.py` (`_gold_row_to_document` → `SearchClient.upload_documents`). *Input:* Gold rows. *Output:* **one indexed document per Gold row** (≈512 in this example) in the `team5` index.
 
 6. **User asks a question.** The user types *"When must a personal data breach be notified?"* in `index.html` and clicks **Analyse**.
    *Code:* `index.html` `ask()`. *Output:* `POST /query {"question":"…","k":5}`.
@@ -364,29 +462,29 @@ Base URL (local): `http://localhost:8000`. **No authentication** on any endpoint
     "status": "ok",
     "backend": "azure-ai-search",
     "components": {
-      "azure_ai_search": { "status": "ok", "index": "team5", "document_count": 512 },
+      "azure_ai_search": { "status": "ok", "index": "team5", "document_count": 942 },
       "llm": { "status": "ok", "endpoint": "https://accenture2026ab.openai.azure.com/", "deployment": "gpt-4.1" },
       "databricks": { "status": "ok", "profile": "train16", "catalog": "accenture2026dbcks", "schema": "team5" }
     },
     "ingest": { "running": false, "last_summary": null, "last_error": null }
   }
   ```
-  `status` is `"ok"` when AI Search + LLM are healthy (Databricks is optional, needed only for `/ingest`).
+  `status` is `"ok"` when AI Search + LLM are healthy (Databricks is optional, needed only for `/ingest`); otherwise `"degraded"`. The `azure_ai_search` check is **live** (it calls `get_document_count()`); `llm` and `databricks` are config-presence checks (no paid model call, no cluster spin-up). `document_count` reflects the current index — the `team5` index currently holds **~942 chunks** from a prior run, so `/query` answers without re-ingesting.
 
 ### `POST /ingest` — trigger the pipeline
-- **What it does:** runs Bronze → Silver → Gold (+ optional index push) **in the background**.
+- **What it does:** runs Bronze → Silver → Gold (+ optional index push) **in the background** over a local folder of documents.
 - **Auth:** No.
 - **Request body:**
   ```json
   { "source_dir": "C:\\Users\\me\\eu_docs", "push_to_index": true }
   ```
-  `source_dir`: optional folder of already-downloaded files (omit to use the default configured sources). Returns `409` if an ingest is already running.
+  `source_dir`: optional folder of already-downloaded files; **when omitted it defaults to the local drop-folder `data/ingest`** (`config.INGEST_DIR`). `push_to_index` defaults to `true`. The handler validates the folder up-front via `sources_from_directory` and returns `400` if it is missing or contains no supported (pdf/docx/html/json/xml) documents, and `409` if an ingest is already running. (This is the API equivalent of the CLI's `--source-dir`; the CLI additionally offers `--download` to first fetch the documents into `data/ingest` — the API does not download, it ingests an existing folder.)
 - **Response body:**
   ```json
   { "status": "started", "message": "Medallion pipeline started in the background. Poll /health for progress.",
-    "source_dir": "C:\\Users\\me\\eu_docs", "push_to_index": true }
+    "source_dir": "C:\\Users\\me\\eu_docs", "documents_found": 5, "push_to_index": true }
   ```
-  Poll `GET /health` → `ingest` for `{running, last_summary, last_error}`.
+  The response's `source_dir` is the **resolved** directory the run used (the request value, or `data/ingest` / `config.INGEST_DIR` when omitted), and `documents_found` is how many parseable files were detected. Poll `GET /health` → `ingest` for `{running, last_summary, last_error}`.
 
 ### `GET /` — the web UI
 - **What it does:** serves `web/index.html`. **Auth:** No.
@@ -427,39 +525,66 @@ Create a `.env` (it is git-ignored). Every variable:
 
 > ⚠️ Do **not** put the Search key in `AI_API_KEY` — in this project that variable is a Groq/LLM-proxy key and the code deliberately does **not** read the Search key from it.
 
-Optional overrides (sensible defaults exist): `TEAM5_CATALOG`, `TEAM5_SCHEMA`, `TEAM5_VOLUME`, `TEAM5_EMBEDDING_DEPLOYMENT`, `TEAM5_EMBEDDING_DIMENSIONS`, `TEAM5_SEARCH_INDEX`, `DATABRICKS_CONFIG_PROFILE`.
+Optional overrides (sensible defaults exist): `TEAM5_CATALOG`, `TEAM5_SCHEMA`, `TEAM5_VOLUME`, `TEAM5_INGEST_DIR`, `TEAM5_EMBEDDING_DEPLOYMENT`, `TEAM5_EMBEDDING_DIMENSIONS`, `TEAM5_SEARCH_INDEX`, `TEAM5_CHUNK_SIZE`, `TEAM5_CHUNK_OVERLAP`.
 
-### 8.4 Databricks setup
+Databricks auth (used only by ingestion): the `.env` sets `DATABRICKS_HOST=https://adb-7405617412243394.14.azuredatabricks.net` and `DATABRICKS_CONFIG_PROFILE=train16`, and keeps `DATABRICKS_TOKEN` **commented** (PATs are disabled for this user). If both `DATABRICKS_HOST` and `DATABRICKS_TOKEN` are set, the SDK uses them directly (headless); otherwise it falls back to the `train16` OAuth profile (`databricks auth login -p train16`).
+
+### 8.4 Databricks auth (local)
+
+Databricks is only needed to **(re)run ingestion** — not to serve queries. This
+workspace has **Personal Access Tokens disabled** for the team user, so locally
+you authenticate with the cached OAuth profile (`DATABRICKS_TOKEN` in `.env` is
+left commented). Log in once:
+
+```bash
+databricks auth login -p train16
+```
+
+`get_spark()` / `get_workspace_client()` then prefer an explicit
+`DATABRICKS_HOST` + `DATABRICKS_TOKEN` from the environment (headless — a
+server/CI/Databricks-job with no browser) and otherwise fall back to this
+`~/.databrickscfg` `train16` OAuth profile. Because the token is commented,
+locally it uses the profile (hence the `databricks auth login` step above).
+
 - **Already exists:** the catalog `accenture2026dbcks`, the schema `team5`, and the Volume `volume`. The medallion tables are created automatically (idempotent `CREATE TABLE IF NOT EXISTS` / empty-DataFrame save).
-- **Verify:** `databricks auth profiles` shows a profile whose host matches the workspace (default profile name `train16`). Confirm you can reach the schema:
-  ```bash
-  uv run python -c "from team5Rag.databricks import config; s=config.get_spark(); s.sql(f'SHOW TABLES IN {config.CATALOG}.{config.SCHEMA}').show()"
-  ```
 
-### 8.5 Run the ingestion pipeline (PDFs → Gold)
-Put your already-downloaded regulatory PDFs in a folder, then:
+### 8.5 Run the ingestion pipeline (download → Gold → index)
+
+The orchestrator downloads into `data/ingest`, then runs Bronze → Silver →
+Gold and pushes to the `team5` index:
+
 ```bash
-uv run python -c "from team5Rag.databricks import config, bronze, silver, gold; from team5Rag.databricks.sources import sources_from_directory; sp=config.get_spark(); src=sources_from_directory(r'C:\path\to\eu_docs'); bronze.ingest_bronze(sp, sources=src); silver.transform_silver(sp, distributed=False); gold.build_gold(sp, distributed=False)"
-```
-Or run the whole pipeline (driver-side) including the index push:
-```bash
-uv run python -m team5Rag.databricks.run_pipeline --driver --index
+uv run python -m team5Rag.databricks.run_pipeline --download --driver --index
 ```
 
-### 8.6 Push to Azure AI Search
-Creates the `team5` index (if needed) and uploads all Gold rows:
-```bash
-uv run python -m team5Rag.databricks.azure_search
-```
+- `--download` first populates `data/ingest` via `downloaders.py`. EUR-Lex's AWS WAF usually blocks the headless client (0 files fetched, a warning is logged) — when that happens, **download the regulation PDFs manually into `data/ingest`** and re-run **without** `--download`.
+- `--driver` runs parse/embed driver-side (local dry-run); omit it to run distributed on the cluster.
+- `--index` pushes the Gold table into Azure AI Search (the push reads the Gold table and uploads in batches; the index is created if missing). Use `--source-dir <folder>` to ingest a different folder than `data/ingest`.
 
-### 8.7 Start the FastAPI server
+> The `team5` index already holds **~942 chunks** from a prior run, so the API
+> answers today **without** re-ingesting — you can skip straight to §8.6.
+
+### 8.6 Start the FastAPI server
 ```bash
 uv run uvicorn src.team5Rag.api.api:app --reload
 ```
 Runs on **port 8000** (`http://localhost:8000`). Run from the **repo root**.
 
-### 8.8 Open the UI
+### 8.7 Open the UI
 Open **http://localhost:8000** in a browser (the server serves `index.html` at `/`). API docs: **http://localhost:8000/docs**.
+
+### 8.8 Run the offline evaluation (optional)
+
+Score the RAG against the golden dataset (heuristics + LLM-as-judge). Run from
+the **repo root** (it imports via the `src.team5Rag.*` root, so it is **not** a
+console-script):
+
+```bash
+uv run python -m src.team5Rag.evaluation.run_eval
+```
+
+Writes `data/eval_outputs/{results.csv, results.json, summary.json}` and prints a
+summary. Override the dataset/`k` with `--dataset` / `--k`. (See [Section 11](#section-11--evaluation).)
 
 ### 8.9 Test it works
 Ask one of the built-in suggested questions, e.g. *"When must a personal data breach be notified under GDPR?"*. A good response:
@@ -482,6 +607,12 @@ ai-regulatory-compliance-assistant-Team5/
 │
 ├── .claude/
 │   └── launch.json                  # dev-server config for the preview tooling (team5-api)
+│
+├── data/
+│   ├── ingest/                      # local drop-folder ingested by the pipeline (--download / --source-dir / POST /ingest)
+│   ├── eval/
+│   │   └── eval_dataset.jsonl       # 6 golden eval cases (GDPR/DORA/PSD2 Q&A)
+│   └── eval_outputs/                # run_eval artifacts: results.csv / results.json / summary.json
 │
 ├── resources/
 │   ├── team5_medallion.job.yml      # Databricks job that runs the medallion pipeline
@@ -507,15 +638,25 @@ ai-regulatory-compliance-assistant-Team5/
         ├── databricks/              # ←★ the medallion pipeline (cloud data processing)
         │   ├── config.py            # SINGLE SOURCE OF TRUTH: catalogs, tables, volume, Azure coords
         │   ├── sources.py           # RegulatorySource + default catalog + sources_from_directory
+        │   ├── downloaders.py       # EurLexDownloader / DownloadManager → data/ingest (--download)
         │   ├── bronze.py            # download → upload to Volume → MERGE raw bytes (Bronze)
-        │   ├── silver.py            # parse + chunk + enrich + dedup (Silver)
+        │   ├── parsers.py           # DocumentParser + Parser subclasses (bytes → page text)
+        │   ├── chunkers.py          # SectionAwareChunker + Chunker strategies (text → chunks)
+        │   ├── silver.py            # parse + chunk (delegated) + enrich + dedup (Silver)
         │   ├── gold.py              # embed chunks (Gold)
         │   ├── azure_search.py      # create `team5` index + push Gold → index
-        │   └── run_pipeline.py      # orchestrator (Bronze→Silver→Gold→index)
+        │   └── run_pipeline.py      # orchestrator (--download→Bronze→Silver→Gold→--index)
         │
         ├── aisearch/                # ←★ the serving layer (read-side over Azure AI Search)
         │   ├── search.py            # createEmbedding, vector_search, hybrid_search
         │   └── rag.py               # answer(): retrieve → ground → LLM → citations
+        │
+        ├── evaluation/              # ←★ offline RAG quality scoring (heuristics + LLM-judge)
+        │   ├── __init__.py          # package overview
+        │   ├── metrics.py           # heuristic faithfulness (SequenceMatcher) + relevance (overlap)
+        │   ├── llm_judge.py         # JudgeResult + judge_answer() (LLM-as-judge, 0..5)
+        │   ├── dataset.py           # EvalCase + load_jsonl()
+        │   └── run_eval.py          # runner: dataset → rag.answer → scores → data/eval_outputs/
         │
         ├── llm/
         │   └── llm.py               # AzureOpenAIChatLLM (the grounded chat model)
@@ -543,13 +684,14 @@ ai-regulatory-compliance-assistant-Team5/
 
 These are **real issues encountered while building the system** — read before you run it.
 
-1. **EUR-Lex auto-download is blocked by an AWS WAF JavaScript challenge.** The
-   `examples/ex1.py` "download by CELEX" approach now returns HTTP 202 + a JS
-   challenge page, not a PDF — a headless `requests` client cannot pass it.
-   **Workaround:** download PDFs in a real browser and ingest them with
-   `local_path` / `sources_from_directory()` (Bronze validates payloads and
-   rejects empty/WAF/non-PDF responses). This is *why* the architecture keeps
-   downloading local.
+1. **EUR-Lex auto-download is blocked by an AWS WAF JavaScript challenge.** Both
+   the `bronze.py` CELEX path and the new `downloaders.py` (`EurLexDownloader`,
+   driven by `run_pipeline --download`) hit an AWS WAF JS challenge — a headless
+   `requests` client gets HTTP 202 + a challenge page, not a PDF, so the
+   downloader typically fetches **0 files** (it logs a warning and continues).
+   **Workaround:** download the PDFs in a real browser into `data/ingest` and
+   ingest them via `sources_from_directory()` (Bronze validates payloads and
+   rejects empty/WAF/non-PDF responses). This is *why* downloading stays local.
 
 2. **The UC Volume is named `volume`, not `data`.** An early example assumed
    `data`. The default is now `volume`. The workspace user also lacks
@@ -569,10 +711,16 @@ These are **real issues encountered while building the system** — read before 
    the model/dimensions without updating the index would fail fast rather than
    silently desync.
 
-5. **Two import roots coexist.** The serving path (`api.py`, `aisearch/`) uses
-   `src.team5Rag.*` (matching the launch command); the `team5Rag.databricks.*`
-   package uses the bare `team5Rag.*` root because it also runs standalone as a
-   wheel/job. **Always launch from the repo root** so both resolve.
+5. **Two import roots coexist — always run from the repo root.** The serving and
+   evaluation paths (`api.py`, `aisearch/`, `evaluation/`) import via
+   `src.team5Rag.*` (matching the launch commands, e.g.
+   `uv run uvicorn src.team5Rag.api.api:app` and
+   `uv run python -m src.team5Rag.evaluation.run_eval`); the
+   `team5Rag.databricks.*` package imports via the **bare** `team5Rag.*` root
+   because it also runs standalone as a wheel / Databricks job (e.g.
+   `uv run python -m team5Rag.databricks.run_pipeline`). **Launch everything from
+   the repo root** so both roots resolve. This is also why `run_eval` is *not* a
+   console-script.
 
 6. **`/ingest` is heavy and synchronous-ish.** It builds a databricks-connect
    Spark session inside the API process and runs the full pipeline. It executes
@@ -588,12 +736,142 @@ These are **real issues encountered while building the system** — read before 
    than vector cosine scores (~0.8) — they're a different scale (sums of
    `1/(60+rank)`). Don't compare them directly.
 
-9. **The corpus may be small.** Out of the box the index holds the documents
-   you've ingested (initially just GDPR, 512 chunks). Questions about
-   regulations you haven't ingested will correctly return
-   "insufficient information". Ingest more PDFs to broaden coverage.
+9. **The corpus is whatever you've ingested.** The `team5` index currently holds
+   **~942 chunks** from a prior run, so the API answers today without
+   re-ingesting. Questions about regulations not in the index will correctly
+   return "insufficient information"; ingest more PDFs to broaden coverage.
 
 10. **Legacy endpoints use a different backend.** `/ask` and `/search` run the
     older local-ChromaDB RAG, not Azure AI Search. The UI uses `/query`; treat
     `/ask` and `/search` as deprecated.
+
+11. **No container this round — by design (a read/write split).** There is no
+    `Dockerfile`, `docker-compose.yml`, `CONTAINER.md`, or `host.docker.internal`
+    anywhere, and there is **no local/cloud LLM "backend" toggle** (`/query` has
+    no `backend` field; the LLM is cloud Azure OpenAI only). The deployment is
+    deliberately split into two halves that don't share a process:
+    - **Write path (ingestion):** download → Bronze/Volume → Silver → Gold →
+      push to the `team5` Azure AI Search index. This runs **locally** via
+      `run_pipeline --driver` or as a **Databricks job** — it needs Databricks
+      auth (OAuth profile) which a container can't do (no browser for OAuth, and
+      PATs are disabled for this user).
+    - **Read path (serving):** the FastAPI process only **serves queries** against
+      Azure AI Search + Azure OpenAI. It **never needs Databricks at query
+      time**. Containerising the API would buy little here and the write path
+      can't be containerised cleanly, so this round ships without one.
+
+12. **The evaluation metrics are PROXIES, run OFFLINE.** The heuristic
+    faithfulness (`SequenceMatcher` string similarity) and relevance (query-term
+    overlap) are cheap approximations, not ground truth; even the LLM-as-judge is
+    an automated estimate. `run_eval` is a **separate offline command** (no
+    `/evaluate` endpoint) that re-runs `rag.answer` over a tiny 6-case golden
+    dataset — treat its numbers as a sanity signal, not a guarantee. (See
+    [Section 11](#section-11--evaluation).)
+
+---
+
+## Section 11 — Evaluation
+
+The evaluation harness ([`src/team5Rag/evaluation/`](src/team5Rag/evaluation/))
+measures answer quality **offline**, against the *same* RAG chain the API uses.
+It is completely separate from serving: it never touches the FastAPI process or
+the ingestion pipeline, and there is **no `/evaluate` endpoint**.
+
+### 11.1 What is being measured
+
+For each case in the golden dataset, the harness runs the question through the
+**System Under Test = `rag.answer(question, k)`** ([`aisearch/rag.py`](src/team5Rag/aisearch/rag.py))
+and scores the resulting answer two ways:
+
+**(a) Heuristic metrics** ([`metrics.py`](src/team5Rag/evaluation/metrics.py)) — cheap, deterministic, dependency-free:
+
+| metric | function | formula | range | meaning |
+|---|---|---|---|---|
+| heuristic **faithfulness** | `evaluate_faithfulness(output, reference)` | `difflib.SequenceMatcher(None, output, reference).ratio()` | 0..1 | string similarity of the answer to the **`expected`** reference answer (a BLEU-ish overlap). Only computed when the case has an `expected` value. |
+| heuristic **relevance** | `evaluate_relevance(output, query)` | `|query_terms ∩ output_terms| / |query_terms|` | 0..1 | fraction of the question's words that appear in the answer (guards an empty query → 0.0). |
+
+These are **proxies**: string similarity ≠ true faithfulness, and word overlap
+misses synonyms. They are a fast first pass, not ground truth.
+
+**(b) LLM-as-judge** ([`llm_judge.py`](src/team5Rag/evaluation/llm_judge.py)) — the grounded scorer:
+
+- `judge_answer(question, context, model_answer)` asks a **judge LLM** to score the answer and return strict JSON, validated into a `JudgeResult` (pydantic):
+  - `relevance_score` (int 0–5) + `relevance_reason`
+  - `faithfulness_score` (int 0–5, **or `None` when `context` is empty**) + `faithfulness_reason`
+  - `overall_pass` (bool)
+- **Thresholds:** `RELEVANCE_MIN = FAITHFULNESS_MIN = 4`. A case passes when `relevance_score >= 4` and (if context is non-empty) `faithfulness_score >= 4`; with empty context, faithfulness is ignored and relevance alone decides.
+- **The judge is the project's own model** — `AzureOpenAIChatLLM().client` (the underlying LangChain `AzureChatOpenAI`), invoked with the stable `JUDGE_SYSTEM` prompt. The response is parsed defensively (markdown ```` ``` ```` fences stripped); a non-JSON or schema-invalid judge reply degrades to a failing `JudgeResult` instead of crashing the run.
+
+### 11.2 The judge's "context" = the retrieved chunks
+
+Crucially, the judge does **not** see the dataset's `context` field (which is
+blank for this RAG). Instead, `run_eval._context_from_chunks(result["chunks_used"])`
+joins the snippets of the chunks the RAG **actually retrieved** for that question
+into one block, and that becomes the judge's `context`. So **faithfulness is
+judged against the very evidence the system grounded its answer on** — not an
+idealised reference. (When retrieval returns nothing, the context is empty and
+faithfulness is reported as `None`.)
+
+### 11.3 The golden dataset
+
+[`data/eval/eval_dataset.jsonl`](data/eval/eval_dataset.jsonl) holds **6 golden
+cases**, one JSON object per line — each `{id, question, context, expected}` with
+`context` left empty (the system retrieves it at eval time) and `expected` a
+short reference answer for the heuristic faithfulness metric:
+
+| id | regulation |
+|---|---|
+| `gdpr-breach-72h` | GDPR Art. 33 — 72-hour breach notification |
+| `gdpr-dpo-mandatory` | GDPR Art. 37 — when a DPO is mandatory |
+| `gdpr-max-fines` | GDPR Art. 83 — maximum administrative fines |
+| `dora-ict-risk-framework` | DORA — ICT risk-management framework |
+| `dora-major-incident-report` | DORA — major ICT-incident reporting |
+| `psd2-sca` | PSD2 — Strong Customer Authentication |
+
+`dataset.load_jsonl(path)` loads these into `EvalCase` objects (blank lines
+skipped).
+
+### 11.4 The run, the summary, and the artifacts
+
+`run_eval.run_pipeline(dataset_path, k)` iterates the cases, and for each records
+`heuristic_faithfulness`, `heuristic_relevance`, the judge's
+`relevance_score` / `faithfulness_score` / reasons, and `overall_pass`.
+`_summarize` then aggregates:
+
+```json
+{
+  "dataset": "data/eval/eval_dataset.jsonl",
+  "num_cases": 6,
+  "pass_rate": 1.0,
+  "avg_relevance": 4.83,
+  "avg_faithfulness_over_context": 4.67,
+  "avg_heuristic_relevance": 0.71,
+  "duration_sec": 18.42,
+  "failed_cases": []
+}
 ```
+
+(`avg_faithfulness_over_context` averages only the cases that had retrieved
+context and a non-null faithfulness score; `failed_cases` lists the ids that did
+not pass.)
+
+`_save_artifacts` writes three files to **`data/eval_outputs/`**:
+- `results.json` — every per-case row (answer, scores, judge reasons).
+- `results.csv` — the same rows as CSV (stdlib `csv`, no pandas).
+- `summary.json` — the aggregate above.
+
+### 11.5 How to run
+
+From the **repo root** (it imports via `src.team5Rag.*`, so it is **not** a
+console-script):
+
+```bash
+uv run python -m src.team5Rag.evaluation.run_eval
+# or with overrides:
+uv run python -m src.team5Rag.evaluation.run_eval --dataset data/eval/eval_dataset.jsonl --k 5
+```
+
+It prints the summary and the top failures, and leaves the artifacts in
+`data/eval_outputs/`. Because it calls the real `rag.answer`, it needs the
+serving credentials (Azure AI Search + Azure OpenAI) and a populated `team5`
+index — but **not** Databricks.
