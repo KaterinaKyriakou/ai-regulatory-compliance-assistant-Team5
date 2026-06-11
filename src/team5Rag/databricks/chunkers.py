@@ -7,10 +7,13 @@ swappable *strategy* class (a :class:`Chunker`), so the Silver layer asks for
 *a* chunker without knowing which one it gets — add a new strategy later by
 writing a class, never by editing the call site.
 
-Today the strategy is recursive character splitting (:class:`RecursiveChunker`).
-:class:`SectionAwareChunker` wraps the inner strategy: it first splits
-regulatory text on ``Article N`` boundaries (so a chunk rarely straddles two
-articles), then applies the inner chunker *within* each section.
+The strategy is a simple True/False toggle (``config.SEMANTIC_CHUNKING`` / env
+``TEAM5_SEMANTIC_CHUNKING``): recursive character splitting
+(:class:`RecursiveChunker`, the default) or embedding-driven semantic chunking
+(:class:`SemanticChunker`). :class:`SectionAwareChunker` wraps the chosen inner
+strategy: it first splits regulatory text on ``Article N`` boundaries (so a
+chunk rarely straddles two articles), then applies the inner chunker *within*
+each section.
 
 Why a strategy class rather than a flag in one function: a future strategy (e.g.
 semantic chunking) has different dependencies and cost; keeping strategies as
@@ -62,13 +65,82 @@ class RecursiveChunker(Chunker):
         return [c.strip() for c in splitter.split_text(text) if c.strip()]
 
 
-def get_chunker() -> Chunker:
-    """Return the configured inner chunking strategy (currently recursive).
+class SemanticChunker(Chunker):
+    """Embedding-driven semantic chunking (LangChain experimental).
 
-    A single seam for swapping the strategy later (e.g. a semantic chunker)
-    without touching :class:`SectionAwareChunker` or ``silver.py``.
+    Cuts where the meaning shifts most, producing fewer, more topically-coherent
+    chunks. Uses the project's Azure OpenAI embeddings — the SAME model family the
+    Gold layer uses — so chunk boundaries reflect the space the documents are
+    stored in. NB: this calls the embedding API *while chunking* (extra
+    cost/latency), including on Spark executors under ``mapInPandas`` (which then
+    need the Azure credentials).
     """
-    return RecursiveChunker()
+
+    def __init__(self, breakpoint_percentile: int | None = None, max_chars: int | None = None) -> None:
+        # `is None` (not `or`) so an explicit 0 is honoured.
+        self.breakpoint_percentile = (
+            config.SEMANTIC_BREAKPOINT_PERCENTILE if breakpoint_percentile is None else breakpoint_percentile
+        )
+        self.max_chars = config.SEMANTIC_MAX_CHARS if max_chars is None else max_chars
+        self._splitter = None  # built lazily (the embeddings client is heavy)
+        # Used to re-split any oversized semantic chunk. Keep the overlap strictly
+        # below the size or RecursiveCharacterTextSplitter raises.
+        fallback_overlap = config.CHUNK_OVERLAP if config.CHUNK_OVERLAP < self.max_chars else 0
+        self._fallback = RecursiveChunker(chunk_size=self.max_chars, chunk_overlap=fallback_overlap)
+
+    def _get_splitter(self):
+        if self._splitter is None:
+            # Fail fast with an actionable message if Azure creds are missing —
+            # semantic chunking calls the embedding API, including on executors
+            # under distributed=True. Mirrors gold.py's credential guard.
+            if not config.AZURE_OPENAI_API_KEY:
+                raise RuntimeError(
+                    "AZURE_OPENAI_API_KEY is not set — semantic chunking calls the Azure "
+                    "embedding API. Set the credential (in .env locally, or the cluster secret "
+                    "scope for distributed runs), or set TEAM5_SEMANTIC_CHUNKING=false (recursive)."
+                )
+            from langchain_experimental.text_splitter import SemanticChunker as _LCSemanticChunker
+            from langchain_openai import AzureOpenAIEmbeddings
+
+            embeddings = AzureOpenAIEmbeddings(
+                azure_deployment=config.EMBEDDING_DEPLOYMENT,
+                openai_api_version=config.AZURE_OPENAI_API_VERSION,
+                azure_endpoint=config.AZURE_OPENAI_ENDPOINT,
+                openai_api_key=config.AZURE_OPENAI_API_KEY,
+            )
+            self._splitter = _LCSemanticChunker(
+                embeddings=embeddings,
+                breakpoint_threshold_type="percentile",
+                breakpoint_threshold_amount=self.breakpoint_percentile,
+            )
+        return self._splitter
+
+    def split(self, text: str) -> list[str]:
+        if not text.strip():
+            return []
+        chunks = [c.strip() for c in self._get_splitter().split_text(text) if c.strip()]
+        # SemanticChunker has no max size — a long, uniform article can come back
+        # as ONE huge chunk that would exceed the embedding token limit at Gold.
+        # Re-split anything over max_chars with the recursive splitter.
+        capped: list[str] = []
+        for chunk in chunks:
+            if len(chunk) <= self.max_chars:
+                capped.append(chunk)
+            else:
+                capped.extend(self._fallback.split(chunk))
+        return capped
+
+
+def get_chunker() -> Chunker:
+    """Return the configured inner chunking strategy.
+
+    Controlled by the boolean ``config.SEMANTIC_CHUNKING`` (env
+    ``TEAM5_SEMANTIC_CHUNKING``): ``True`` -> :class:`SemanticChunker`, ``False``
+    (default) -> :class:`RecursiveChunker`. This is the SINGLE seam where the
+    recursive/semantic choice is made — :class:`SectionAwareChunker` and
+    ``silver.py`` are unchanged regardless of the toggle.
+    """
+    return SemanticChunker() if config.SEMANTIC_CHUNKING else RecursiveChunker()
 
 
 # =============================================================================

@@ -10,8 +10,9 @@ document:
        :class:`~team5Rag.databricks.parsers.Parser` classes (PyMuPDF for PDF,
        python-docx for DOCX, stdlib parsers for HTML/JSON/XML).
     2. CHUNK     using :class:`~team5Rag.databricks.chunkers.SectionAwareChunker`
-       — split on ``Article N`` boundaries first, then a recursive inner strategy
-       within each section so chunks stay self-contained and citeable.
+       — split on ``Article N`` boundaries first, then the configured inner
+       strategy (recursive by default; semantic when ``TEAM5_SEMANTIC_CHUNKING``
+       is true) within each section so chunks stay self-contained and citeable.
     3. ENRICH    every chunk with metadata: regulation title, issuing authority,
        publication date, category, version, article references, compliance
        domain and full source provenance (carried from Bronze).
@@ -55,7 +56,7 @@ def _get_parser() -> DocumentParser:
 def _get_chunker() -> SectionAwareChunker:
     global _CHUNKER
     if _CHUNKER is None:
-        _CHUNKER = SectionAwareChunker()  # section-aware + recursive inner strategy
+        _CHUNKER = SectionAwareChunker()  # section-aware + the configured inner strategy (recursive or semantic)
     return _CHUNKER
 
 

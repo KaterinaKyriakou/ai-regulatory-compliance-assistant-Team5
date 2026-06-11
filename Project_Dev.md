@@ -315,10 +315,14 @@ chunked as a single section — so nothing is dropped.
   topically coherent, but **slower, non-deterministic, and it spends embedding
   calls just to chunk**. For text that is *already* explicitly structured by law,
   the structure gives you most of that coherence for free — so section-aware
-  recursive is the better cost/quality trade. **There is no semantic chunker in
-  this codebase** — the medallion pipeline uses recursive splitting only. If that
-  trade ever changes, `get_chunker()` (see *Why class-based parsers and chunkers*)
-  is the single line you'd edit to return a different strategy.
+  recursive is the better **default** cost/quality trade. The semantic strategy is
+  nevertheless available as a **one-line switch**: the boolean `config.SEMANTIC_CHUNKING`
+  (env `TEAM5_SEMANTIC_CHUNKING=true`) flips `get_chunker()` from `RecursiveChunker`
+  to `SemanticChunker` (embedding-driven breakpoints, size-capped so a long article
+  can't exceed the Gold embedding token limit). Recursive stays the default because
+  it is deterministic and needs **no** API calls while chunking — semantic adds Azure
+  embedding cost *during* Silver, including on the Spark executors in distributed mode
+  (which then need the credentials).
 
 The recursive splitter also **bounds chunk size** (`config.CHUNK_SIZE` = 1000
 chars, `config.CHUNK_OVERLAP` = 200) so each chunk fits the embedding model and
@@ -358,13 +362,15 @@ decode for anything unrecognised. This is **runtime polymorphism**: the call sit
 (`silver.py`) says `parser.parse(file_type, raw_content)` and never names a
 concrete format.
 
-**Chunking is the strategy pattern — one interchangeable algorithm behind a seam.**
-There is, today, exactly *one* chunking algorithm (`RecursiveChunker`). So why a
-`Chunker` ABC and a `get_chunker()` factory at all? Because chunking is the part of
-this pipeline **most likely to be swapped** — a semantic chunker, a layout-aware
-chunker, a different size/overlap regime are all plausible future experiments, and
-each brings different dependencies and cost. The *strategy pattern* makes the
-algorithm a pluggable object so the call site never has to change when the strategy
+**Chunking is the strategy pattern — interchangeable algorithms behind a seam.**
+Chunking already has **two** interchangeable algorithms — `RecursiveChunker`
+(default) and `SemanticChunker` — selected by a single boolean at one seam. That is
+exactly why a `Chunker` ABC and a `get_chunker()` factory earn their keep: chunking
+is the part of this pipeline **most likely to be swapped or A/B-tested** — recursive
+vs semantic today, a layout-aware chunker or a different size/overlap regime
+tomorrow — and each brings different dependencies and cost. The *strategy pattern*
+makes the algorithm a pluggable object so the call site never has to change when the
+strategy
 does. `get_chunker()` is that **single swap seam**: `SectionAwareChunker` and
 `silver.py` ask it for *a* chunker and use whatever it returns, so trying a new
 strategy is one edited line in one function — not a hunt-and-replace through the
