@@ -1,19 +1,10 @@
 """
-parsers.py  —  DOCUMENT PARSERS  (class-based, pluggable)
-========================================================
+parsers.py — document parsers (class-based, pluggable).
 
-Turns raw document bytes into clean, page-tagged text. Each format is a
-:class:`Parser` subclass that shares one interface (``bytes -> [{page_number,
-text}]``); :class:`DocumentParser` dispatches to the right one by file type.
-
-Why classes instead of an ``if file_type == ...`` chain: the formats share a
-contract but differ in implementation — textbook polymorphism. Adding a new
-format is a new ``Parser`` subclass, not an edit to a growing dispatcher, and
-each parser is independently testable.
-
-Used by the Silver layer (``silver.py``) both driver-side (local dry-run) and on
-Spark executors under ``mapInPandas``, so it depends only on libraries declared
-in ``pyproject`` (pymupdf, python-docx) plus the standard library.
+DocumentParser dispatches raw bytes to a format-specific Parser subclass
+(PDF/DOCX/HTML/text), each returning ``[{page_number, text}]``. Used by the
+Silver layer, driver-side and on Spark executors, so it depends only on
+pyproject libraries (pymupdf, python-docx) plus the standard library.
 """
 
 from __future__ import annotations
@@ -24,16 +15,11 @@ from abc import ABC, abstractmethod
 
 logger = logging.getLogger(__name__)
 
-# Collapses runs of whitespace introduced by PDF extraction.
-_WHITESPACE = re.compile(r"[ \t ]+")
+_WHITESPACE = re.compile(r"[ \t ]+")
 
 
 def clean_text(text: str | None) -> str:
-    """Normalise whitespace produced by document extraction.
-
-    Collapses intra-line whitespace, trims each line, and drops blank lines so a
-    chunk is dense text rather than a sea of extraction artefacts.
-    """
+    """Collapse intra-line whitespace, trim each line, and drop blank lines."""
     if not text:
         return ""
     lines = [_WHITESPACE.sub(" ", line).strip() for line in text.splitlines()]
@@ -43,7 +29,6 @@ def clean_text(text: str | None) -> str:
 class Parser(ABC):
     """Parses one family of file types into ``[{page_number, text}]`` dicts."""
 
-    #: file-type tokens (lower-case, no leading dot) this parser handles.
     file_types: frozenset[str] = frozenset()
 
     def can_parse(self, file_type: str) -> bool:
@@ -51,17 +36,16 @@ class Parser(ABC):
 
     @abstractmethod
     def parse(self, raw_content: bytes) -> list[dict]:
-        """Return a list of ``{page_number, text}`` dicts (one per logical page)."""
         ...
 
 
 class PdfParser(Parser):
-    """PDF -> text per page via PyMuPDF (fitz), reading from an in-memory stream."""
+    """PDF -> text per page via PyMuPDF (fitz)."""
 
     file_types = frozenset({"pdf"})
 
     def parse(self, raw_content: bytes) -> list[dict]:
-        import fitz  # PyMuPDF — already a project dependency
+        import fitz
 
         pages: list[dict] = []
         with fitz.open(stream=raw_content, filetype="pdf") as doc:
@@ -73,7 +57,7 @@ class PdfParser(Parser):
 
 
 class DocxParser(Parser):
-    """DOCX -> a single logical page of paragraph text (python-docx)."""
+    """DOCX -> a single page of paragraph text (python-docx)."""
 
     file_types = frozenset({"docx"})
 
@@ -120,10 +104,7 @@ class HtmlParser(Parser):
 
 
 class TextParser(Parser):
-    """JSON / XML / plain bytes -> a single UTF-8 text page (kept whole).
-
-    Also the graceful fallback for unrecognised file types.
-    """
+    """JSON / XML / plain bytes -> a single UTF-8 text page; also the fallback."""
 
     file_types = frozenset({"json", "xml", "txt"})
 
@@ -133,18 +114,13 @@ class TextParser(Parser):
 
 
 class DocumentParser:
-    """Dispatches raw bytes to the right :class:`Parser` by file type.
-
-    Unknown types fall back to :class:`TextParser` (plain-text decode) so an
-    unexpected extension degrades gracefully instead of dropping the document.
-    """
+    """Dispatches raw bytes to the right Parser by file type; unknown -> TextParser."""
 
     def __init__(self, parsers: list[Parser] | None = None, fallback: Parser | None = None) -> None:
         self._parsers = parsers or [PdfParser(), DocxParser(), HtmlParser(), TextParser()]
         self._fallback = fallback or TextParser()
 
     def parse(self, file_type: str, raw_content: bytes) -> list[dict]:
-        """Parse ``raw_content`` into ``[{page_number, text}]`` based on ``file_type``."""
         for parser in self._parsers:
             if parser.can_parse(file_type):
                 return parser.parse(raw_content)

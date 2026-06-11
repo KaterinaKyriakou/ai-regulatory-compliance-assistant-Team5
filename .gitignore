@@ -10,9 +10,14 @@ scratch/**
 **/!explorations/README.md
 .env
 .env.*
+!.env.example
 chroma_db/
 NOTES_FOR_KATERINA.md
 
 # Documents dropped into the ingestion folder (keep the folder + its README only)
 data/ingest/*
 !data/ingest/README.md
+
+# Internal design docs (kept local, not tracked)
+ARCHITECTURE.md
+Project_Dev.md

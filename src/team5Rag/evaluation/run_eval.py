@@ -1,22 +1,12 @@
 """
-run_eval.py  —  RAG EVALUATION PIPELINE  (offline)
-==================================================
+run_eval.py — offline RAG evaluation pipeline.
 
-Combines the course evaluation building blocks against THIS system's RAG:
-
-    dataset (golden Q&A)  ->  our RAG (rag.answer = system under test)
-        ->  heuristic metrics (metrics.py)  +  LLM-as-judge (llm_judge.py)
-            ->  per-case scores + an aggregate summary  ->  CSV + JSON artifacts
-
-Mirrors ``examples/evaluation/llm_as_judge.py`` + ``final.py``, but the "system
-under test" is our retrieval-augmented answer (``rag.answer``), and the judge's
-"context" is the chunks the RAG actually retrieved — so faithfulness is scored
-against what the system really grounded its answer on.
-
-Run from the repo root::
+For each golden case: run our RAG (rag.answer) as the system under test, then
+score it with the heuristic metrics and the LLM-as-judge (faithfulness judged
+against the retrieved chunks). Writes per-case results + a summary to
+data/eval_outputs/. Run from the repo root:
 
     uv run python -m src.team5Rag.evaluation.run_eval
-    uv run python -m src.team5Rag.evaluation.run_eval --dataset data/eval/eval_dataset.jsonl --k 5
 """
 
 from __future__ import annotations
@@ -39,19 +29,12 @@ _OUTPUT_DIR = "data/eval_outputs"
 
 
 def _context_from_chunks(chunks_used: list[dict]) -> str:
-    """Build the judge's 'context' from the chunks the RAG retrieved.
-
-    ``rag.answer`` returns each retrieved chunk's snippet under ``chunks_used``;
-    join them into one block so faithfulness is judged against the same evidence
-    the system used to answer.
-    """
+    """Join the retrieved chunk snippets into the judge's faithfulness context."""
     return "\n\n---\n\n".join((c.get("snippet") or "") for c in chunks_used if c.get("snippet"))
 
 
 def run_pipeline(dataset_path: str, k: int = 5) -> tuple[list[dict], dict]:
     """Run every eval case through our RAG, score it, and aggregate a summary."""
-    # Imported here (not at module load) so importing this module is cheap and
-    # the heavy Azure/Search clients are only built when an eval actually runs.
     from src.team5Rag.aisearch.rag import answer as rag_answer
 
     cases = load_jsonl(dataset_path)
@@ -63,12 +46,8 @@ def run_pipeline(dataset_path: str, k: int = 5) -> tuple[list[dict], dict]:
         model_answer = result["answer"]
         context = _context_from_chunks(result.get("chunks_used", []))
 
-        # Heuristic metrics (cheap, deterministic) — faithfulness only if we have
-        # a reference answer to compare against.
         heuristic_faithfulness = evaluate_faithfulness(model_answer, case.expected) if case.expected else None
         heuristic_relevance = evaluate_relevance(model_answer, case.question)
-
-        # LLM-as-judge (0..5 + pass/fail); faithfulness judged vs retrieved context.
         verdict = judge_answer(case.question, context, model_answer)
 
         rows.append(
@@ -97,7 +76,7 @@ def run_pipeline(dataset_path: str, k: int = 5) -> tuple[list[dict], dict]:
 
 
 def _summarize(rows: list[dict], dataset_path: str, duration_sec: float) -> dict:
-    """Aggregate per-case rows into headline metrics (same logic as the example)."""
+    """Aggregate per-case rows into headline metrics."""
     n = len(rows)
     faith_scores = [
         r["faithfulness_score"] for r in rows
@@ -111,7 +90,6 @@ def _summarize(rows: list[dict], dataset_path: str, duration_sec: float) -> dict
         "avg_faithfulness_over_context": (sum(faith_scores) / len(faith_scores)) if faith_scores else None,
         "avg_heuristic_relevance": (sum(r["heuristic_relevance"] for r in rows) / n) if n else 0.0,
         "duration_sec": duration_sec,
-        # ~ is NOT: collect the ids of the cases that did not pass.
         "failed_cases": [r["id"] for r in rows if not r["overall_pass"]],
     }
 
@@ -124,7 +102,6 @@ def _save_artifacts(rows: list[dict], summary: dict) -> None:
     with open(os.path.join(_OUTPUT_DIR, "summary.json"), "w", encoding="utf-8") as f:
         json.dump(summary, f, ensure_ascii=False, indent=2)
     if rows:
-        # CSV via the stdlib (no pandas dependency); index=False equivalent.
         with open(os.path.join(_OUTPUT_DIR, "results.csv"), "w", newline="", encoding="utf-8") as f:
             writer = csv.DictWriter(f, fieldnames=list(rows[0].keys()))
             writer.writeheader()

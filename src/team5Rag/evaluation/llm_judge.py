@@ -1,14 +1,9 @@
 """
-llm_judge.py  —  LLM-AS-JUDGE EVALUATION  (relevance + faithfulness, 0..5)
-=========================================================================
+llm_judge.py — LLM-as-judge evaluation (relevance + faithfulness, 0..5).
 
-Mirrors the logic of ``examples/evaluation/llm_as_judge.py``: a *judge* LLM
-scores a model answer for relevance and (when context is provided) faithfulness,
-returning strict JSON validated by the :class:`JudgeResult` schema. Conservative
-by design — when context is present, an unsupported claim should cost points.
-
-The only adaptation to this project: the judge is our own Azure OpenAI chat model
-(reused via ``AzureOpenAIChatLLM.client``) instead of the course ``LlmFactory``.
+A judge LLM scores a model answer and returns strict JSON validated by
+JudgeResult. Faithfulness is judged against the provided context; with no context
+it is reported as None. The judge is the project's own Azure OpenAI chat model.
 """
 
 from __future__ import annotations
@@ -19,7 +14,6 @@ from typing import Optional
 from langchain_core.messages import HumanMessage, SystemMessage
 from pydantic import BaseModel, Field
 
-# Keep the judge system prompt stable for repeatability.
 JUDGE_SYSTEM = """You are a strict automated evaluator for LLM outputs.
 
 You will receive:
@@ -37,7 +31,6 @@ Return a JSON object that matches the given schema exactly.
 Do not add extra keys.
 """
 
-# Pass/fail thresholds (same defaults as the course example).
 RELEVANCE_MIN = 4
 FAITHFULNESS_MIN = 4
 

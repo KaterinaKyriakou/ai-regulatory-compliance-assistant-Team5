@@ -122,20 +122,12 @@ AI_SEARCH_INDEX: str = _env("TEAM5_SEARCH_INDEX", "team5")
 CHUNK_SIZE: int = int(_env("TEAM5_CHUNK_SIZE", "1000"))
 CHUNK_OVERLAP: int = int(_env("TEAM5_CHUNK_OVERLAP", "200"))
 
-# --- Chunking strategy toggle (recursive vs semantic) ------------------------
-# A simple True/False switch. False (default) = RECURSIVE character splitting
-# (fast, deterministic, no API calls). True = SEMANTIC chunking (embedding-driven
-# breakpoints — more topically-coherent chunks, but it calls the Azure embedding
-# API *while chunking*, including on Spark executors in distributed mode, which
-# then need the Azure credentials). Flip it with TEAM5_SEMANTIC_CHUNKING=true.
+# Chunking strategy toggle: False (default) = recursive character splitting;
+# True = semantic chunking (embedding-driven; calls the Azure embedding API while
+# chunking, including on Spark executors). Flip with TEAM5_SEMANTIC_CHUNKING=true.
 SEMANTIC_CHUNKING: bool = _env("TEAM5_SEMANTIC_CHUNKING", "false").lower() == "true"
-# Knobs used ONLY when SEMANTIC_CHUNKING is True:
-#  - breakpoint percentile: cut where the semantic shift is in the top
-#    (100 - amount)% — higher = fewer, larger, more coherent chunks.
-#  - max chars: SemanticChunker has no max size, so a long uniform article could
-#    become one huge chunk that exceeds the embedding token limit at Gold; any
-#    chunk over this is re-split with the recursive splitter. ~6000 chars ≈ 1500
-#    tokens, well under text-embedding-3-small's 8191-token limit.
+# Semantic-only knobs: breakpoint percentile (higher = fewer, larger chunks) and a
+# max-chars cap (oversized chunks are re-split recursively to fit the Gold token limit).
 SEMANTIC_BREAKPOINT_PERCENTILE: int = int(_env("TEAM5_SEMANTIC_BREAKPOINT_PERCENTILE", "95"))
 SEMANTIC_MAX_CHARS: int = int(_env("TEAM5_SEMANTIC_MAX_CHARS", "6000"))
 

@@ -1,28 +1,12 @@
 """
-silver.py  —  SILVER LAYER  (parsed, chunked, enriched, deduplicated)
-=====================================================================
+silver.py — Silver layer (parse, chunk, enrich, deduplicate).
 
-Silver turns the raw Bronze documents into clean, retrieval-sized chunks with
-rich metadata. It reads ``...team5.bronze_regulatory_documents``, and for each
-document:
-
-    1. PARSE     the raw bytes into clean text — delegated to the format-specific
-       :class:`~team5Rag.databricks.parsers.Parser` classes (PyMuPDF for PDF,
-       python-docx for DOCX, stdlib parsers for HTML/JSON/XML).
-    2. CHUNK     using :class:`~team5Rag.databricks.chunkers.SectionAwareChunker`
-       — split on ``Article N`` boundaries first, then the configured inner
-       strategy (recursive by default; semantic when ``TEAM5_SEMANTIC_CHUNKING``
-       is true) within each section so chunks stay self-contained and citeable.
-    3. ENRICH    every chunk with metadata: regulation title, issuing authority,
-       publication date, category, version, article references, compliance
-       domain and full source provenance (carried from Bronze).
-    4. DEDUPLICATE identical chunks via a content hash.
-    5. WRITE     to ``...team5.silver_document_chunks``.
-
-The heavy parse/chunk work runs **distributed** through Spark's ``mapInPandas``
-(one pandas batch per partition) — PySpark, not a local pandas pipeline. The
-parse/chunk logic lives in the reusable Parser/Chunker classes so it can also be
-exercised directly (the local dry-run and unit checks).
+Reads Bronze, parses each document via the Parser classes, chunks it with
+SectionAwareChunker (Article-N split + a recursive/semantic inner strategy),
+enriches each chunk with provenance metadata, deduplicates on a content hash,
+and writes ``...team5.silver_document_chunks``. The parse/chunk work runs
+distributed via Spark ``mapInPandas``, but the logic lives in the reusable
+Parser/Chunker classes so it can also be exercised directly.
 """
 
 from __future__ import annotations
@@ -37,11 +21,10 @@ from team5Rag.databricks.parsers import DocumentParser
 
 logger = logging.getLogger(__name__)
 
-# Matches any inline article reference, for the article_references metadata list.
+# Inline article references, for the article_references metadata list.
 _ARTICLE_REFERENCE = re.compile(r"\bArticle\s+\d+[a-z]?\b")
 
-# Reusable parser + chunker instances. One instance per process is reused across
-# documents — efficient in driver mode and per-executor under mapInPandas.
+# Reusable per-process singletons (one per driver / per executor).
 _PARSER: DocumentParser | None = None
 _CHUNKER: SectionAwareChunker | None = None
 
@@ -56,17 +39,13 @@ def _get_parser() -> DocumentParser:
 def _get_chunker() -> SectionAwareChunker:
     global _CHUNKER
     if _CHUNKER is None:
-        _CHUNKER = SectionAwareChunker()  # section-aware + the configured inner strategy (recursive or semantic)
+        _CHUNKER = SectionAwareChunker()
     return _CHUNKER
 
 
-# =============================================================================
-# Enrichment helpers (no Spark)
-# =============================================================================
 def extract_article_references(text: str) -> list[str]:
-    """Return the sorted unique set of ``Article N`` references mentioned in text."""
+    """Return the sorted unique set of ``Article N`` references in text."""
     refs = {m.group(0).strip() for m in _ARTICLE_REFERENCE.finditer(text)}
-    # Sort by the numeric article value for stable, human-friendly ordering.
     return sorted(refs, key=lambda r: int(re.search(r"\d+", r).group()))
 
 
@@ -83,16 +62,12 @@ def _make_chunk_id(document_id: str, page_number: int, chunk_index: int, content
 
 
 def _content_hash(content: str) -> str:
-    """Hash of the chunk text used purely for deduplication."""
+    """Hash of the chunk text, used for deduplication."""
     return sha256(content.strip().lower().encode("utf-8")).hexdigest()
 
 
 def build_chunks_for_document(bronze_row: dict) -> list[dict]:
-    """Turn one Bronze row (dict-like) into a list of enriched Silver chunk rows.
-
-    Pure (no Spark): parses the raw bytes via the Parser classes and chunks via
-    the SectionAwareChunker, then attaches provenance/enrichment from Bronze.
-    """
+    """Turn one Bronze row into a list of enriched Silver chunk rows (no Spark)."""
     document_id = bronze_row["document_id"]
     raw_content = bronze_row["raw_content"]
     if isinstance(raw_content, (bytearray, memoryview)):
@@ -119,7 +94,6 @@ def build_chunks_for_document(bronze_row: dict) -> list[dict]:
                     "section_reference": chunk["section_reference"],
                     "article_references": extract_article_references(content),
                     "char_count": len(content),
-                    # --- enrichment / provenance (carried from Bronze) ---
                     "regulation_title": bronze_row.get("regulation_title"),
                     "issuing_authority": bronze_row.get("source_authority"),
                     "publication_date": publication_date,
@@ -137,9 +111,6 @@ def build_chunks_for_document(bronze_row: dict) -> list[dict]:
     return rows
 
 
-# =============================================================================
-# Spark schema + wiring
-# =============================================================================
 def silver_schema():
     """Explicit Spark schema for the Silver table / mapInPandas output."""
     from pyspark.sql.types import (
@@ -177,18 +148,13 @@ def silver_schema():
 
 
 def _chunk_partition(pdf_iter):
-    """mapInPandas function: parse+chunk a partition of Bronze rows.
-
-    Receives an iterator of pandas DataFrames (Bronze rows) and yields pandas
-    DataFrames of Silver chunk rows. Runs on Spark executors.
-    """
+    """mapInPandas function: parse+chunk a partition of Bronze rows on executors."""
     import pandas as pd
 
     for batch in pdf_iter:
         out_rows: list[dict] = []
         for bronze_row in batch.to_dict("records"):
             out_rows.extend(build_chunks_for_document(bronze_row))
-        # Always yield a frame with the right columns, even when empty.
         yield pd.DataFrame(out_rows, columns=[f.name for f in silver_schema().fields])
 
 
@@ -200,8 +166,7 @@ def ensure_silver_table(spark) -> None:
         .mode("ignore")
         .saveAsTable(config.SILVER_TABLE)
     )
-    # NB: `.option("comment", ...)` is silently ignored on saveAsTable, so set
-    # the table comment explicitly (idempotent) to match the Bronze table.
+    # saveAsTable ignores the comment option, so set it explicitly (idempotent).
     spark.sql(
         f"COMMENT ON TABLE {config.SILVER_TABLE} IS "
         f"'Team5 medallion SILVER: parsed/chunked/enriched regulatory chunks'"
@@ -211,16 +176,8 @@ def ensure_silver_table(spark) -> None:
 def transform_silver(spark=None, distributed: bool = True) -> int:
     """Read Bronze, produce deduplicated enriched chunks, write Silver.
 
-    Parameters
-    ----------
-    distributed:
-        ``True`` (default) runs the parse/chunk work on executors via
-        ``mapInPandas`` (production path; the cluster must have pymupdf/
-        python-docx — they are in pyproject and installed by the bundle).
-        ``False`` collects Bronze to the driver and chunks there — handy for a
-        local dry-run where only the driver has the parsing libraries.
-
-    Returns the number of (deduplicated) chunk rows written to Silver.
+    ``distributed=True`` runs parse/chunk on executors via ``mapInPandas``;
+    ``False`` collects to the driver (local dry-run). Returns the chunk count.
     """
     spark = spark or config.get_spark()
     bronze_df = spark.read.table(config.BRONZE_TABLE)
@@ -228,13 +185,11 @@ def transform_silver(spark=None, distributed: bool = True) -> int:
     if distributed:
         chunks_df = bronze_df.mapInPandas(_chunk_partition, schema=silver_schema())
     else:
-        # Driver-side path: build rows in Python, then back into Spark for the write.
         rows: list[dict] = []
         for bronze_row in (r.asDict() for r in bronze_df.collect()):
             rows.extend(build_chunks_for_document(bronze_row))
         chunks_df = spark.createDataFrame(rows, schema=silver_schema())
 
-    # Deduplicate identical chunk text (e.g. repeated headers/footers).
     deduped_df = chunks_df.dropDuplicates(["content_hash"])
 
     ensure_silver_table(spark)

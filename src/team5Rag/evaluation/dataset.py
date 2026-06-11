@@ -1,15 +1,8 @@
 """
-dataset.py  —  EVALUATION DATASET LOADING  (golden / ground-truth cases)
-=======================================================================
+dataset.py — evaluation dataset loading.
 
-An :class:`EvalCase` is one ``(question, optional context, expected answer)``
-row — the "golden dataset" the metrics score against. :func:`load_jsonl` reads
-JSONL (one JSON object per line), mirroring the loader in
-``examples/evaluation/llm_as_judge.py``.
-
-For this RAG, ``context`` is usually left empty in the dataset — the system
-retrieves it at eval time — and ``expected`` holds a short reference answer the
-heuristic faithfulness metric compares against.
+An EvalCase is one (question, optional context, expected answer) golden row.
+load_jsonl reads JSONL (one JSON object per line).
 """
 
 from __future__ import annotations
@@ -28,7 +21,7 @@ class EvalCase:
 
 
 def load_jsonl(path: str | Path) -> list[EvalCase]:
-    """Load a JSONL eval dataset into a list of :class:`EvalCase` (blank lines skipped)."""
+    """Load a JSONL eval dataset into EvalCase objects (blank lines skipped)."""
     cases: list[EvalCase] = []
     with open(path, "r", encoding="utf-8") as f:
         for line in f:
