@@ -1,4 +1,5 @@
 # AI Regulatory Compliance Assistant — Team 5
+Φίλιππος Μπαξεβάνης​ - Λευτέρης Δημητρίου - Κατερίνα Κυριάκου
 
 > Get Trained Get Hired · Accenture Code.Hub
 
