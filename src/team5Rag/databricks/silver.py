@@ -6,21 +6,22 @@ Silver turns the raw Bronze documents into clean, retrieval-sized chunks with
 rich metadata. It reads ``...team5.bronze_regulatory_documents``, and for each
 document:
 
-    1. PARSE     the raw bytes into clean text (PyMuPDF for PDF, python-docx for
-       DOCX, stdlib parsers for HTML/JSON/XML).
-    2. CHUNK     using a *section-aware* strategy for regulatory text — split on
-       ``Article N`` boundaries first, then recursive character splitting within
-       each section so chunks stay self-contained and citeable.
+    1. PARSE     the raw bytes into clean text — delegated to the format-specific
+       :class:`~team5Rag.databricks.parsers.Parser` classes (PyMuPDF for PDF,
+       python-docx for DOCX, stdlib parsers for HTML/JSON/XML).
+    2. CHUNK     using :class:`~team5Rag.databricks.chunkers.SectionAwareChunker`
+       — split on ``Article N`` boundaries first, then a recursive inner strategy
+       within each section so chunks stay self-contained and citeable.
     3. ENRICH    every chunk with metadata: regulation title, issuing authority,
        publication date, category, version, article references, compliance
        domain and full source provenance (carried from Bronze).
     4. DEDUPLICATE identical chunks via a content hash.
     5. WRITE     to ``...team5.silver_document_chunks``.
 
-The heavy parse/chunk work runs **distributed** through Spark's
-``mapInPandas`` (one pandas batch per partition) — this is PySpark, not a local
-pandas pipeline. The parse/chunk helpers are pure functions so they can also be
-exercised directly (used by the local dry-run and unit checks).
+The heavy parse/chunk work runs **distributed** through Spark's ``mapInPandas``
+(one pandas batch per partition) — PySpark, not a local pandas pipeline. The
+parse/chunk logic lives in the reusable Parser/Chunker classes so it can also be
+exercised directly (the local dry-run and unit checks).
 """
 
 from __future__ import annotations
@@ -30,163 +31,37 @@ import re
 from hashlib import sha256
 
 from team5Rag.databricks import config
+from team5Rag.databricks.chunkers import SectionAwareChunker
+from team5Rag.databricks.parsers import DocumentParser
 
 logger = logging.getLogger(__name__)
 
-# Matches EU-style article headers at the start of a line: "Article 5", "Article 17a".
-_ARTICLE_HEADER = re.compile(r"(?m)^\s*(Article\s+\d+[a-z]?)\b")
 # Matches any inline article reference, for the article_references metadata list.
 _ARTICLE_REFERENCE = re.compile(r"\bArticle\s+\d+[a-z]?\b")
-# Collapses runs of whitespace introduced by PDF extraction.
-_WHITESPACE = re.compile(r"[ \t ]+")
+
+# Reusable parser + chunker instances. One instance per process is reused across
+# documents — efficient in driver mode and per-executor under mapInPandas.
+_PARSER: DocumentParser | None = None
+_CHUNKER: SectionAwareChunker | None = None
+
+
+def _get_parser() -> DocumentParser:
+    global _PARSER
+    if _PARSER is None:
+        _PARSER = DocumentParser()
+    return _PARSER
+
+
+def _get_chunker() -> SectionAwareChunker:
+    global _CHUNKER
+    if _CHUNKER is None:
+        _CHUNKER = SectionAwareChunker()  # section-aware + recursive inner strategy
+    return _CHUNKER
 
 
 # =============================================================================
-# Pure helpers (no Spark) — parsing
+# Enrichment helpers (no Spark)
 # =============================================================================
-def parse_pages(file_type: str, raw_content: bytes) -> list[dict]:
-    """Parse raw document bytes into a list of ``{page_number, text}`` dicts.
-
-    Keeping page granularity lets us tag each chunk with a page number (useful
-    for citations). Non-paginated formats (DOCX/HTML/JSON/XML) return a single
-    logical page.
-    """
-    file_type = (file_type or "").lower().lstrip(".")
-
-    if file_type == "pdf":
-        return _parse_pdf(raw_content)
-    if file_type == "docx":
-        return _parse_docx(raw_content)
-    if file_type in {"html", "htm"}:
-        return _parse_html(raw_content)
-    if file_type in {"json", "xml"}:
-        return _parse_text_like(raw_content)
-
-    logger.warning("Unsupported file_type %r; treating as plain text", file_type)
-    return _parse_text_like(raw_content)
-
-
-def _parse_pdf(raw_content: bytes) -> list[dict]:
-    """Extract text per page with PyMuPDF (fitz), reading from an in-memory stream."""
-    import fitz  # PyMuPDF — already a project dependency
-
-    pages: list[dict] = []
-    with fitz.open(stream=raw_content, filetype="pdf") as doc:
-        for page_number, page in enumerate(doc, start=1):
-            text = clean_text(page.get_text("text"))
-            if text:
-                pages.append({"page_number": page_number, "text": text})
-    return pages
-
-
-def _parse_docx(raw_content: bytes) -> list[dict]:
-    """Extract paragraph text from a DOCX byte stream."""
-    from io import BytesIO
-
-    from docx import Document
-
-    document = Document(BytesIO(raw_content))
-    text = clean_text("\n".join(p.text for p in document.paragraphs if p.text.strip()))
-    return [{"page_number": 1, "text": text}] if text else []
-
-
-def _parse_html(raw_content: bytes) -> list[dict]:
-    """Strip tags from HTML, keeping only visible text."""
-    from html.parser import HTMLParser
-
-    class _TextExtractor(HTMLParser):
-        def __init__(self) -> None:
-            super().__init__()
-            self.parts: list[str] = []
-            self._skip = False
-
-        def handle_starttag(self, tag, attrs):
-            if tag in {"script", "style"}:
-                self._skip = True
-
-        def handle_endtag(self, tag):
-            if tag in {"script", "style"}:
-                self._skip = False
-
-        def handle_data(self, data):
-            if not self._skip and data.strip():
-                self.parts.append(data.strip())
-
-    parser = _TextExtractor()
-    parser.feed(raw_content.decode("utf-8-sig", errors="ignore"))
-    text = clean_text(" ".join(parser.parts))
-    return [{"page_number": 1, "text": text}] if text else []
-
-
-def _parse_text_like(raw_content: bytes) -> list[dict]:
-    """Decode JSON/XML/plain bytes as UTF-8 text (kept whole)."""
-    text = clean_text(raw_content.decode("utf-8-sig", errors="ignore"))
-    return [{"page_number": 1, "text": text}] if text else []
-
-
-def clean_text(text: str | None) -> str:
-    """Normalise whitespace produced by document extraction."""
-    if not text:
-        return ""
-    # Collapse intra-line whitespace, trim each line, drop blank lines.
-    lines = [_WHITESPACE.sub(" ", line).strip() for line in text.splitlines()]
-    return "\n".join(line for line in lines if line).strip()
-
-
-# =============================================================================
-# Pure helpers (no Spark) — chunking + enrichment
-# =============================================================================
-def _split_into_sections(text: str) -> list[tuple[str | None, str]]:
-    """Split regulatory text on ``Article N`` headers.
-
-    Returns ``[(section_reference, section_text), ...]``. Text before the first
-    article (recitals/preamble) is returned with ``section_reference=None``.
-    Documents with no article headers yield a single ``(None, text)`` section.
-    """
-    matches = list(_ARTICLE_HEADER.finditer(text))
-    if not matches:
-        return [(None, text)]
-
-    sections: list[tuple[str | None, str]] = []
-    # Preamble before the first article header.
-    if matches[0].start() > 0:
-        preamble = text[: matches[0].start()].strip()
-        if preamble:
-            sections.append((None, preamble))
-
-    for idx, match in enumerate(matches):
-        start = match.start()
-        end = matches[idx + 1].start() if idx + 1 < len(matches) else len(text)
-        section_ref = match.group(1).strip()
-        section_text = text[start:end].strip()
-        if section_text:
-            sections.append((section_ref, section_text))
-    return sections
-
-
-def section_aware_chunks(text: str, chunk_size: int | None = None, chunk_overlap: int | None = None) -> list[dict]:
-    """Section-aware + recursive chunking of one page's text.
-
-    First splits on article boundaries (so a chunk rarely straddles two
-    articles), then applies LangChain's RecursiveCharacterTextSplitter within
-    each section to respect the configured size/overlap. Returns a list of
-    ``{section_reference, content}`` dicts.
-    """
-    from langchain_text_splitters import RecursiveCharacterTextSplitter
-
-    chunk_size = chunk_size or config.CHUNK_SIZE
-    chunk_overlap = chunk_overlap or config.CHUNK_OVERLAP
-    splitter = RecursiveCharacterTextSplitter(chunk_size=chunk_size, chunk_overlap=chunk_overlap)
-
-    chunks: list[dict] = []
-    for section_ref, section_text in _split_into_sections(text):
-        for piece in splitter.split_text(section_text):
-            piece = piece.strip()
-            if piece:
-                chunks.append({"section_reference": section_ref, "content": piece})
-    return chunks
-
-
 def extract_article_references(text: str) -> list[str]:
     """Return the sorted unique set of ``Article N`` references mentioned in text."""
     refs = {m.group(0).strip() for m in _ARTICLE_REFERENCE.finditer(text)}
@@ -214,8 +89,8 @@ def _content_hash(content: str) -> str:
 def build_chunks_for_document(bronze_row: dict) -> list[dict]:
     """Turn one Bronze row (dict-like) into a list of enriched Silver chunk rows.
 
-    Pure function: no Spark. ``bronze_row`` must expose the Bronze columns
-    (document_id, file_type, raw_content, regulation_title, ...).
+    Pure (no Spark): parses the raw bytes via the Parser classes and chunks via
+    the SectionAwareChunker, then attaches provenance/enrichment from Bronze.
     """
     document_id = bronze_row["document_id"]
     raw_content = bronze_row["raw_content"]
@@ -223,12 +98,14 @@ def build_chunks_for_document(bronze_row: dict) -> list[dict]:
         raw_content = bytes(raw_content)
 
     publication_date = celex_year(bronze_row.get("celex_id"))
+    parser = _get_parser()
+    chunker = _get_chunker()
 
     rows: list[dict] = []
     chunk_index = 0
-    for page in parse_pages(bronze_row.get("file_type"), raw_content):
+    for page in parser.parse(bronze_row.get("file_type"), raw_content):
         page_number = page["page_number"]
-        for chunk in section_aware_chunks(page["text"]):
+        for chunk in chunker.chunk(page["text"]):
             content = chunk["content"]
             rows.append(
                 {

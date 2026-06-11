@@ -1,0 +1,13 @@
+{
+  "dataset": "data/eval/eval_dataset.jsonl",
+  "num_cases": 6,
+  "pass_rate": 0.6666666666666666,
+  "avg_relevance": 4.666666666666667,
+  "avg_faithfulness_over_context": 4.0,
+  "avg_heuristic_relevance": 0.6691558441558442,
+  "duration_sec": 43.921,
+  "failed_cases": [
+    "gdpr-dpo-mandatory",
+    "dora-ict-risk-framework"
+  ]
+}

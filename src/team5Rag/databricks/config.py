@@ -148,9 +148,10 @@ def get_spark(profile: str | None = None):
     """Return a SparkSession that works both on Databricks and locally.
 
     On a Databricks cluster/notebook the global ``spark`` already exists and is
-    returned as-is. Locally we build a :class:`DatabricksSession` against the
-    configured profile (serverless by default), which is what powers the
-    ``Author + dry-run locally`` workflow.
+    returned as-is. Locally we build a :class:`DatabricksSession` — preferring an
+    explicit ``DATABRICKS_HOST`` + ``DATABRICKS_TOKEN`` (headless, works on a
+    server/CI/container with no browser) and otherwise falling back to the cached
+    ``~/.databrickscfg`` OAuth profile (the ``Author + dry-run locally`` flow).
     """
     # 1) Databricks runtime: a global `spark` is injected into the namespace.
     try:  # pragma: no cover - only true inside Databricks
@@ -158,10 +159,16 @@ def get_spark(profile: str | None = None):
     except NameError:
         pass
 
-    # 2) Local: build a databricks-connect session from ~/.databrickscfg.
+    # 2) Local: build a databricks-connect session.
     from databricks.connect import DatabricksSession
 
-    builder = DatabricksSession.builder.profile(profile or DATABRICKS_PROFILE)
+    # Prefer explicit host+token from the environment (the SDK reads
+    # DATABRICKS_HOST / DATABRICKS_TOKEN directly — no browser needed); otherwise
+    # use the cached ~/.databrickscfg OAuth profile.
+    if os.getenv("DATABRICKS_HOST") and os.getenv("DATABRICKS_TOKEN"):
+        builder = DatabricksSession.builder
+    else:
+        builder = DatabricksSession.builder.profile(profile or DATABRICKS_PROFILE)
     if USE_SERVERLESS:
         builder = builder.serverless(True)
     return builder.getOrCreate()

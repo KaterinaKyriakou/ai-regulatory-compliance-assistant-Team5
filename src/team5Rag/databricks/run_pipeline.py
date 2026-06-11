@@ -108,6 +108,14 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Local folder of documents to ingest (default: data/ingest). Falls back to the "
         "configured CELEX sources if the folder is missing/empty.",
     )
+    parser.add_argument(
+        "--download",
+        action="store_true",
+        help="First download the default EU regulation catalog into the ingest folder "
+        "(data/ingest) via downloaders.py, then ingest it. Best-effort — EUR-Lex may "
+        "block the headless client (AWS WAF); if so, download the PDFs manually into the "
+        "folder and re-run without --download.",
+    )
     parser.set_defaults(push_to_index=False)
     return parser.parse_args(argv)
 
@@ -131,6 +139,21 @@ def _resolve_sources(source_dir: str | None):
 def main(argv: list[str] | None = None) -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(name)s | %(message)s")
     args = _parse_args(argv)
+    if args.download:
+        # Step 0 (local): populate the ingest folder via the class-based downloader.
+        from team5Rag.databricks.downloaders import DownloadManager
+
+        target = args.source_dir or config.INGEST_DIR
+        results = DownloadManager(output_dir=target).load()
+        logger.info("Downloaded %d document(s) into %s", len(results), target)
+        if not results:
+            # --download is best-effort, NOT a WAF workaround: when EUR-Lex blocks
+            # the headless client, 0 files land and ingestion then has nothing new.
+            logger.warning(
+                "--download fetched 0 files (EUR-Lex likely served an anti-bot challenge). "
+                "Download the documents manually in a browser into %s, then re-run without --download.",
+                target,
+            )
     sources = _resolve_sources(args.source_dir)
     run(distributed=not args.driver, sources=sources, push_to_index=args.push_to_index)
 
