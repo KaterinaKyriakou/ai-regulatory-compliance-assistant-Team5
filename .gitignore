@@ -11,3 +11,8 @@ scratch/**
 .env
 .env.*
 chroma_db/
+NOTES_FOR_KATERINA.md
+
+# Documents dropped into the ingestion folder (keep the folder + its README only)
+data/ingest/*
+!data/ingest/README.md

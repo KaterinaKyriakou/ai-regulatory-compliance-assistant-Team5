@@ -1,0 +1,39 @@
+# Team5 medallion (Bronze -> Silver -> Gold) ingestion job.
+# Runs src/team5Rag/databricks/run_pipeline.py via the `medallion` wheel
+# entry point. Deploy with: databricks bundle deploy ; run with:
+#   databricks bundle run team5_medallion_job
+#
+# The pipeline reads its team5 coordinates from src/team5Rag/databricks/config.py.
+# Azure OpenAI (and optional Azure AI Search) credentials must be available to
+# the job environment — set them in a secret scope and surface as env vars.
+
+resources:
+  jobs:
+    team5_medallion_job:
+      name: team5_medallion_job
+
+      # Paused by default in dev; schedule kept conservative for a heavy job.
+      # trigger:
+      #   periodic:
+      #     interval: 1
+      #     unit: DAYS
+
+      tasks:
+        - task_key: run_medallion
+          python_wheel_task:
+            package_name: team5Rag
+            entry_point: medallion
+            # Distributed parse/embed (Spark executors). Add "--index" to also
+            # push the Gold table into the Azure AI Search index.
+            parameters: []
+          environment_key: default
+
+      environments:
+        - environment_key: default
+          spec:
+            environment_version: "4"
+            dependencies:
+              # The team5Rag wheel bundles all pyproject dependencies
+              # (pymupdf, python-docx, langchain-text-splitters, openai,
+              # databricks-sdk, azure-search-documents, ...).
+              - ../dist/*.whl

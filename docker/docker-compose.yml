@@ -1,0 +1,33 @@
+version: '3.9'
+
+services:
+  api:
+    build:
+      context: ..                    
+      dockerfile: docker/Dockerfile
+    container_name: rag-api
+    ports:
+      - "4000:4000"
+    env_file:
+      - ../.env                      
+    environment:
+      - LITELLM_CONFIG=/app/docker/config.yaml
+      - LLM_MODEL=gpt-4.1
+      - EMBEDDING_MODEL=text-embedding-3-large
+    volumes:
+      - ./data:/app/data
+    depends_on:
+      - ollama
+    restart: unless-stopped
+
+  ollama:
+    image: ollama/ollama:latest
+    container_name: ollama
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama_data:/root/.ollama
+    restart: unless-stopped
+
+volumes:
+  ollama_data:
